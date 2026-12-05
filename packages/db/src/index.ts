@@ -59,13 +59,29 @@ function namedStatements(client: SqlClient): SqlClient {
   });
 }
 
+/**
+ * postgres.js forwards any URL parameter it does not know to the server as a session
+ * setting. Neon's (and Vercel's Neon integration's) connection strings carry
+ * `channel_binding=require`, a libpq-only client option, so the server would refuse the
+ * connection with "unrecognized configuration parameter". Drop the client-only options.
+ */
+export function cleanDatabaseUrl(databaseUrl: string): string {
+  try {
+    const url = new URL(databaseUrl);
+    for (const key of ["channel_binding", "connect_timeout", "pgbouncer"]) url.searchParams.delete(key);
+    return url.toString();
+  } catch {
+    return databaseUrl;
+  }
+}
+
 export function makeDb(databaseUrl: string) {
   // One connection by default: postgres.js pipelines queries on it, so nothing is lost, and
   // Neon's free tier prefers the process holding few backends. `pglite-socket` (the dev DB and
   // the test DB) can take more than one now that `namedStatements` and the read-level grouping
   // in `scripts/pgliteSocket.ts` stop its connections from answering each other, but a raise is
   // a deliberate act — `POOL_MAX` — rather than something that silently breaks a job mid-run.
-  const client = postgres(databaseUrl, {
+  const client = postgres(cleanDatabaseUrl(databaseUrl), {
     max: Number(process.env.POOL_MAX ?? 1),
     idle_timeout: 20,
   });
