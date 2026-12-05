@@ -5,7 +5,9 @@ import { makeDb, users, workerStatus } from "./index.js";
 
 loadRootEnv();
 
-const email = process.env.ADMIN_EMAIL;
+// Login lowercases what is typed, so the stored address must be lowercase too, or an
+// ADMIN_EMAIL with a capital letter could never sign in.
+const email = process.env.ADMIN_EMAIL?.trim().toLowerCase();
 const password = process.env.ADMIN_PASSWORD;
 if (!email || !password) {
   console.error("ADMIN_EMAIL and ADMIN_PASSWORD must be set in the environment");

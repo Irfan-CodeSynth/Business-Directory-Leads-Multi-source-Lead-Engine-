@@ -14,6 +14,18 @@ function since(iso: string | null): string {
  * honest signal is whether it is polling this database right now.
  */
 export default function WorkerBadge({ worker }: { worker: WorkerStatus }) {
+  if (!worker.online && worker.hosted) {
+    return (
+      <span
+        className="flex items-center gap-2 rounded-full border border-line bg-surface2/60 px-3 py-1 text-xs font-semibold text-muted"
+        title={`Last run ${since(worker.lastSeenAt)}`}
+      >
+        <span className="h-2 w-2 rounded-full bg-muted" />
+        Cloud worker idle · queued runs start within a few minutes
+      </span>
+    );
+  }
+
   if (!worker.online) {
     return (
       <span

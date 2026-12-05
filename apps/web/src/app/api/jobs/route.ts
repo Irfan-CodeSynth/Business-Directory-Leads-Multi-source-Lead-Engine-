@@ -3,6 +3,7 @@ import { jobs } from "@dleads/db";
 import { getDb } from "@/lib/db";
 import { currentUserId } from "@/lib/auth";
 import { parseJobSubmission } from "@/lib/jobSubmission";
+import { dispatchWorker } from "@/lib/dispatchWorker";
 
 export const dynamic = "force-dynamic";
 
@@ -29,5 +30,6 @@ export async function POST(req: Request) {
     })
     .returning({ id: jobs.id });
 
+  await dispatchWorker();
   return NextResponse.json({ id: created.id }, { status: 201 });
 }

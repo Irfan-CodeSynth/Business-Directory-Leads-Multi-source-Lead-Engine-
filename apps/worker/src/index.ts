@@ -1,3 +1,5 @@
+import { eq } from "drizzle-orm";
+import { workerStatus } from "@dleads/db";
 import { db } from "./db.js";
 import { claimJob, closeOrphanedSourceStats, processJob, requeueRunningJobs } from "./job.js";
 import { heartbeat, WORKER_VERSION } from "./heartbeat.js";
@@ -5,6 +7,11 @@ import { osmConfig } from "./adapters/osm.js";
 import { sleep } from "./adapters/types.js";
 
 const POLL_MS = Number(process.env.POLL_INTERVAL_MS ?? 5000);
+const HEARTBEAT_STALE_MS = Number(process.env.WORKER_HEARTBEAT_STALE_MS ?? 120_000);
+// `--once` (or WORKER_ONCE=true) drains the queue and exits instead of polling forever.
+// That is the mode a scheduled cloud runner (GitHub Actions, a cron job) uses: it
+// starts, works through every pending job, and stops, so nothing has to stay online.
+const ONCE = process.argv.includes("--once") || /^(1|true|yes|on)$/i.test(process.env.WORKER_ONCE?.trim() ?? "");
 
 let stopping = false;
 process.on("SIGINT", () => {
@@ -17,7 +24,14 @@ process.on("SIGINT", () => {
 // worker before it starts polling; the loop retries from the next tick.
 let requeued = 0;
 try {
-  requeued = await requeueRunningJobs(db);
+  // A `running` job is only debris when no other worker is alive. With a laptop worker
+  // and a scheduled cloud worker sharing one database, requeueing blindly would hand
+  // the busy worker's job to this one as well.
+  const [other] = await db.select().from(workerStatus).where(eq(workerStatus.id, 1)).limit(1);
+  const otherBusy =
+    !!other?.currentJobId && Date.now() - other.lastSeenAt.getTime() < HEARTBEAT_STALE_MS;
+  if (otherBusy) console.log(`another worker is running job ${other!.currentJobId}; leaving it alone`);
+  else requeued = await requeueRunningJobs(db);
 } catch (err) {
   console.error(`could not requeue at boot: ${err instanceof Error ? err.message : err}`);
 }
@@ -31,7 +45,11 @@ try {
 }
 
 const osm = osmConfig();
-console.log(`worker ${WORKER_VERSION} · queue is the jobs table · polling every ${POLL_MS} ms`);
+console.log(
+  ONCE
+    ? `worker ${WORKER_VERSION} · queue is the jobs table · draining pending jobs, then exiting`
+    : `worker ${WORKER_VERSION} · queue is the jobs table · polling every ${POLL_MS} ms`,
+);
 if (/example\.com/i.test(osm.userAgent)) {
   // Verified against the live gateways: a placeholder domain is refused outright
   // (Nominatim 403, Overpass 406), which otherwise reads like an IP ban.
@@ -54,6 +72,10 @@ for (;;) {
 
   if (!job) {
     await heartbeat(db, null).catch(() => {});
+    if (ONCE) {
+      console.log("queue empty · worker exiting");
+      break;
+    }
     await sleep(POLL_MS);
     continue;
   }
@@ -71,3 +93,6 @@ for (;;) {
   }
   await heartbeat(db, null).catch(() => {});
 }
+
+// The pooled connection keeps the event loop alive; a one-shot run must end on its own.
+process.exit(0);

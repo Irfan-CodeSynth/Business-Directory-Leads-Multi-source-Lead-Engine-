@@ -11,6 +11,7 @@
     "db:migrate": "npm run db:migrate -w @dleads/db",
     "db:seed": "npm run db:seed -w @dleads/db",
     "worker": "npm run dev -w @dleads/worker",
+    "worker:once": "npm run once -w @dleads/worker",
     "web": "npm run dev -w @dleads/web",
     "test": "npm run test -w @dleads/db && npm run test -w @dleads/worker && npm run test -w @dleads/web"
   },

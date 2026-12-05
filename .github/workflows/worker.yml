@@ -1,0 +1,65 @@
+# Hosted worker: runs the queue worker on GitHub's machines instead of your own.
+#
+# Vercel (and Render's free plan) only host the dashboard. Their functions stop after
+# seconds to a few minutes, while one lead run politely spaces its requests over many
+# minutes, so the worker cannot live there. This workflow starts every 10 minutes,
+# checks the database for pending jobs, and only if there are any installs the app and
+# drains the queue with `npm run worker:once`. The dashboard can also start it at once
+# when a job is created (see GITHUB_DISPATCH_TOKEN in .env.example).
+#
+# Setup (Settings -> Secrets and variables -> Actions):
+#   secrets:   DATABASE_URL (the same Neon URL Vercel uses), APIFY_API_TOKEN (optional)
+#   variables: OSM_USER_AGENT, e.g. "DirectoryLeads/0.1 (contact: you@yourdomain.com)"
+name: worker
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+# One worker at a time: a second run would only wait for the same queue.
+concurrency:
+  group: lead-worker
+  cancel-in-progress: false
+
+jobs:
+  drain-queue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      APIFY_API_TOKEN: ${{ secrets.APIFY_API_TOKEN }}
+      OSM_USER_AGENT: ${{ vars.OSM_USER_AGENT }}
+      ENRICH_USER_AGENT: ${{ vars.ENRICH_USER_AGENT }}
+      APIFY_MONTHLY_RESULT_CAP: ${{ vars.APIFY_MONTHLY_RESULT_CAP || '1500' }}
+      APIFY_COUNTRY: ${{ vars.APIFY_COUNTRY || 'us' }}
+      POOL_MAX: "1"
+    steps:
+      - name: Check for pending jobs
+        id: queue
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::Add the DATABASE_URL secret to this repository first."
+            exit 1
+          fi
+          # Cheap check before installing anything: an empty queue costs a few seconds.
+          pending=$(psql "$DATABASE_URL" -tAc "select count(*) from jobs where status in ('pending','running')")
+          echo "pending=$pending" >> "$GITHUB_OUTPUT"
+          echo "jobs waiting: $pending"
+
+      - uses: actions/checkout@v4
+        if: steps.queue.outputs.pending != '0'
+
+      - uses: actions/setup-node@v4
+        if: steps.queue.outputs.pending != '0'
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install
+        if: steps.queue.outputs.pending != '0'
+        run: npm ci --no-audit --no-fund
+
+      - name: Run worker until the queue is empty
+        if: steps.queue.outputs.pending != '0'
+        run: npm run worker:once

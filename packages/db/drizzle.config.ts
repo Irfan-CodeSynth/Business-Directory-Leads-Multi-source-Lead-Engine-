@@ -8,9 +8,21 @@ for (const candidate of ["../../.env", ".env"]) {
   if (existsSync(candidate)) dotenv.config({ path: candidate });
 }
 
+// Same rule as makeDb's cleanDatabaseUrl: Neon's `channel_binding=require` is a libpq client
+// option that postgres.js would send to the server as an unknown setting.
+function cleanUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    for (const key of ["channel_binding", "connect_timeout", "pgbouncer"]) url.searchParams.delete(key);
+    return url.toString();
+  } catch {
+    return raw;
+  }
+}
+
 export default defineConfig({
   schema: "./src/schema.ts",
   out: "./drizzle",
   dialect: "postgresql",
-  dbCredentials: { url: process.env.DATABASE_URL ?? "" },
+  dbCredentials: { url: cleanUrl(process.env.DATABASE_URL ?? "") },
 });

@@ -12,6 +12,7 @@ import {
 } from "@dleads/db";
 import { getDb } from "./db";
 import { isApifyConfigured, monthStart, monthlyResultCap } from "./spend";
+import { hostedWorker } from "./dispatchWorker";
 import type { ApifyBudget, DashboardStats, JobSummary, LeadRow, SourceStat, WorkerStatus } from "./types";
 
 /** A worker polls every few seconds; two minutes of silence means it is not running. */
@@ -108,13 +109,15 @@ export async function getWorkerStatus(): Promise<WorkerStatus> {
     .where(eq(workerStatus.id, 1))
     .limit(1);
 
-  if (!row) return { lastSeenAt: null, currentJobId: null, version: null, online: false };
+  const hosted = hostedWorker();
+  if (!row) return { lastSeenAt: null, currentJobId: null, version: null, online: false, hosted };
   const seen = row.lastSeenAt.getTime();
   return {
     lastSeenAt: row.lastSeenAt.toISOString(),
     currentJobId: row.currentJobId,
     version: row.version,
     online: Date.now() - seen < HEARTBEAT_STALE_MS,
+    hosted,
   };
 }
 

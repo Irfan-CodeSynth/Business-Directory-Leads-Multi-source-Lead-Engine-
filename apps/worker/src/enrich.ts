@@ -1,11 +1,13 @@
 /**
  * Website enrichment: fetch a handful of pages from the business's own site over
  * plain HTTP (no browser) and take its published emails, social links and phone.
- * Nothing here bypasses a login or a paywall — pages the site serves anonymously are
- * the pages we read.
+ * Nothing here bypasses a login, a paywall or robots.txt — pages the site serves
+ * anonymously, and allows crawlers to read, are the pages we read.
  */
 import { parseLocalBusiness } from "./jsonld.js";
+import { lookup as dnsLookup } from "node:dns/promises";
 import { extractSocials, socialNetworks, type SocialNetwork } from "./socials.js";
+import { isPublicUrl, robotsAllows, type Lookup } from "./safeFetch.js";
 
 export type PageFetcher = (url: string) => Promise<string | null>;
 
@@ -149,20 +151,78 @@ export function detailsFromPages(pages: FetchedPage[]): SiteDetails {
   return { emails: [...emails], socials, phone };
 }
 
-/** The real fetcher: browser-ish headers, `maxPageBytes` cap, `timeoutMs` abort. */
-export function makeFetchPage(config: Partial<EnrichConfig> = {}): PageFetcher {
+export interface FetchPageDeps {
+  fetch?: typeof fetch;
+  /** DNS resolution, injected by tests. */
+  lookup?: Lookup;
+}
+
+const MAX_REDIRECTS = 5;
+
+const defaultLookup: Lookup = async (hostname) =>
+  (await dnsLookup(hostname, { all: true, verbatim: true })).map((a) => a.address);
+
+/**
+ * The real fetcher: `maxPageBytes` cap and a `timeoutMs` budget that covers the whole
+ * page, body included (a server that sends headers and then trickles bytes must not
+ * stall a job). Every hop, redirects included, has to resolve to a public address, and
+ * the site's robots.txt is read once per origin and obeyed.
+ */
+export function makeFetchPage(config: Partial<EnrichConfig> = {}, deps: FetchPageDeps = {}): PageFetcher {
   const { maxPageBytes, timeoutMs, userAgent } = enrichConfig(config);
-  return async (url: string) => {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      const res = await fetch(url, {
-        redirect: "follow",
-        signal: controller.signal,
-        headers: { "user-agent": userAgent, accept: "text/html,application/xhtml+xml", "accept-language": "en-US,en;q=0.9" },
+  const doFetch = deps.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
+  const lookup = deps.lookup ?? defaultLookup;
+  const robotsCache = new Map<string, Promise<string>>();
+  const headers = { "user-agent": userAgent, accept: "text/html,application/xhtml+xml", "accept-language": "en-US,en;q=0.9" };
+
+  /** GET with manual redirects, each target checked before it is requested. */
+  async function get(start: URL, signal: AbortSignal, accept?: string): Promise<Response | null> {
+    let url = start;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      if (!(await isPublicUrl(url, lookup))) return null;
+      const res = await doFetch(url.toString(), {
+        redirect: "manual",
+        signal,
+        headers: accept ? { ...headers, accept } : headers,
       });
-      clearTimeout(timer);
-      if (!res.ok) return null;
+      if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
+        await res.body?.cancel().catch(() => {});
+        url = new URL(res.headers.get("location")!, url);
+        continue;
+      }
+      return res;
+    }
+    return null;
+  }
+
+  function robotsFor(origin: URL, signal: AbortSignal): Promise<string> {
+    const key = origin.origin;
+    let cached = robotsCache.get(key);
+    if (!cached) {
+      cached = (async () => {
+        try {
+          const res = await get(new URL("/robots.txt", origin), signal, "text/plain");
+          // A missing robots.txt (4xx) allows everything; so does one we cannot read.
+          return res?.ok ? (await res.text()).slice(0, 200_000) : "";
+        } catch {
+          return "";
+        }
+      })();
+      robotsCache.set(key, cached);
+    }
+    return cached;
+  }
+
+  return async (url: string) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const target = new URL(url);
+      const robots = await robotsFor(target, controller.signal);
+      if (robots && !robotsAllows(robots, userAgent, target.pathname + target.search)) return null;
+
+      const res = await get(target, controller.signal);
+      if (!res || !res.ok) return null;
       if (!(res.headers.get("content-type") ?? "").includes("html")) return null;
 
       const reader = res.body?.getReader();
@@ -180,6 +240,8 @@ export function makeFetchPage(config: Partial<EnrichConfig> = {}): PageFetcher {
       return html;
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   };
 }

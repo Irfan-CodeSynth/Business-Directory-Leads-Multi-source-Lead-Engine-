@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseCsv } from "./csv";
-import { EXPORT_ATTRIBUTION, exportCsv, exportHeaders, type ExportLead } from "./exportCsv";
+import { EXPORT_ATTRIBUTION, exportCsv, exportHeaders, neutraliseFormula, type ExportLead } from "./exportCsv";
 
 const base: ExportLead = {
   name: "Acme Plumbing",
@@ -86,5 +86,21 @@ describe("exportCsv", () => {
 
   it("still produces a readable file for a job with no leads", () => {
     expect(table([])).toHaveLength(2);
+  });
+
+  it("turns a scraped formula into text so a spreadsheet will not run it", () => {
+    const [, headers, row] = table([
+      lead({ name: '=HYPERLINK("http://evil.test","Click")', notes: "@SUM(1+1)", city: "+cmd|' /C calc'!A0" }),
+    ]);
+    expect(row[column(headers, "Name")]).toBe(`'=HYPERLINK("http://evil.test","Click")`);
+    expect(row[column(headers, "Notes")]).toBe("'@SUM(1+1)");
+    expect(row[column(headers, "City")]).toBe("'+cmd|' /C calc'!A0");
+  });
+
+  it("leaves phone numbers that start with + dialable", () => {
+    expect(neutraliseFormula("+1 512-555-0142")).toBe("+1 512-555-0142");
+    expect(neutraliseFormula("+44 (20) 7946 0958")).toBe("+44 (20) 7946 0958");
+    expect(neutraliseFormula("Acme Plumbing")).toBe("Acme Plumbing");
+    expect(neutraliseFormula("-2+3")).toBe("'-2+3");
   });
 });

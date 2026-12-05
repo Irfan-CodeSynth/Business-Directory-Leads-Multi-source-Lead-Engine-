@@ -23,7 +23,7 @@ export default function LoginPage() {
         body: JSON.stringify({ email, password }),
       });
       if (!res.ok) {
-        setError("Invalid email or password");
+        setError(res.status === 429 ? "Too many attempts. Try again in 15 minutes." : "Invalid email or password");
         return;
       }
       router.push("/");
