@@ -59,8 +59,21 @@ export interface ExportLead {
   notes: string | null;
 }
 
+// A cell that starts with one of these is run as a formula by Excel, Sheets and
+// LibreOffice. Names, emails and notes come from scraped sites and OSM, which anyone can
+// edit, so a planted `=HYPERLINK(...)` must arrive as text.
+const FORMULA_START = /^[=+\-@\t\r]/;
+// Phone numbers such as "+1 512-555-0142" are the one legitimate value that starts with
+// `+`/`-`; they stay as they are so the column is still dialable.
+const PHONE_LIKE = /^[+\-]?[\d\s().\-]+$/;
+
+export function neutraliseFormula(text: string): string {
+  if (!FORMULA_START.test(text) || PHONE_LIKE.test(text)) return text;
+  return `'${text}`;
+}
+
 function cell(value: string | number | null | undefined): string {
-  const text = value === null || value === undefined ? "" : String(value);
+  const text = value === null || value === undefined ? "" : neutraliseFormula(String(value));
   return `"${text.replace(/"/g, '""')}"`;
 }
 

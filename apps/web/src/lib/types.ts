@@ -85,6 +85,8 @@ export interface WorkerStatus {
   version: string | null;
   /** A worker is polling this database right now, so jobs will actually run. */
   online: boolean;
+  /** Jobs are run by the scheduled cloud worker, so "offline" between runs is normal. */
+  hosted: boolean;
 }
 
 export interface DashboardStats {

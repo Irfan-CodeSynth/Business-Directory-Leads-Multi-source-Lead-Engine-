@@ -217,6 +217,7 @@ does not have this property.
 | `npm run db:migrate` | apply migrations |
 | `npm run db:seed` | upsert the admin user + the worker heartbeat row |
 | `npm run worker` | local worker (`tsx watch`) |
+| `npm run worker:once` | drain the queue and exit (used by the GitHub Actions worker) |
 | `npm run web` | Next.js dashboard |
 | `npm test` | db + worker + web unit tests |
 
@@ -277,6 +278,10 @@ Enrichment visits the business's *own* domain and nothing else, under the same k
   third-party site's page about the business, not the business's own site;
 - `ENRICH_ENABLED=false` skips the phase entirely (collection still runs).
 
+Each site's `robots.txt` is read once per run and obeyed, and every request, redirects included,
+must resolve to a public internet address, so a `website` value pointing at `localhost` or a private
+network is never fetched.
+
 Only pages a site serves to an anonymous visitor are read. There is no login, no paywall and no
 bot-detection bypass anywhere in this path. That rule is also why the two paid directories go through
 Apify rather than through this crawler: Yelp and HotFrog keep their listings behind terms this app
@@ -306,6 +311,24 @@ turns order numbers and dates into "contact details".
    worker polls constantly and would exhaust Neon's 100 CU-hours/month free compute (and Render's
    750 instance hours) within days; running it on your machine keeps the bill at zero and lets the
    database sleep in between.
+
+   **Or let GitHub run it (no machine left on).** `.github/workflows/worker.yml` starts every 10
+   minutes, asks the database whether any job is waiting (a few seconds, nothing installed), and only
+   then installs the app and runs `npm run worker:once`, which drains the queue and exits. Because it
+   stops when the queue is empty, Neon still sleeps between runs. To switch it on:
+   - in the GitHub repository, *Settings → Secrets and variables → Actions*: add the secret
+     `DATABASE_URL` (the same Neon URL the dashboard uses), `APIFY_API_TOKEN` if you use the paid
+     sources, and the variable `OSM_USER_AGENT` with a real contact address;
+   - on the dashboard host (Vercel or Render): set `GITHUB_REPO=owner/name` and
+     `GITHUB_DISPATCH_TOKEN` (a fine-grained token for that repository with *Actions: read and
+     write*) so a new or re-run job starts the worker straight away, or just `WORKER_HOSTED=true` to
+     rely on the schedule. Either one also changes the banner from "No worker running" to
+     "Cloud worker idle".
+
+   A serverless function (Vercel, Netlify) cannot host the worker: it is stopped after seconds to a
+   few minutes, while a run spaces its requests 4–8 s apart on purpose.
+   Scheduled workflows are free and unlimited on a public repository; a private one gets 2,000
+   minutes a month, and an empty queue costs well under a minute per check.
 
 `render.yaml` deliberately contains **only** the web service.
 

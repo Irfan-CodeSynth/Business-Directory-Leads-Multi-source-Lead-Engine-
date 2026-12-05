@@ -235,8 +235,9 @@ export default function Sidebar({
               <span className="text-xs font-bold text-ink">Queue-driven worker</span>
             </div>
             <p className="mt-1 text-[11px] leading-relaxed text-muted">
-              Runs on your machine with <code className="text-accent">npm run worker</code>. It polls the
-              jobs table, then crawls business websites for emails and socials.
+              Runs on your machine with <code className="text-accent">npm run worker</code>, or in the cloud
+              on a schedule (GitHub Actions). It takes jobs from the queue, then crawls business websites for
+              emails and socials.
             </p>
             <div className="mt-2.5 flex items-center gap-1.5 text-[10px] font-semibold text-soft">
               <ShieldCheck className="h-3.5 w-3.5 text-accent" />

@@ -3,6 +3,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { jobs, jobSourceStats } from "@dleads/db";
 import { getDb } from "@/lib/db";
 import { currentUserId } from "@/lib/auth";
+import { dispatchWorker } from "@/lib/dispatchWorker";
 
 export const dynamic = "force-dynamic";
 
@@ -65,11 +66,13 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       return NextResponse.json({ error: "No blocked sources on this job" }, { status: 409 });
     }
     await db.update(jobs).set({ ...RESTART_FIELDS, status: "pending" }).where(eq(jobs.id, id));
+    await dispatchWorker();
     return NextResponse.json({ ok: true, sources: blocked.map((b) => b.source) });
   }
 
   await db.update(jobSourceStats).set(statSet).where(requeueWhere);
   await db.update(jobs).set({ ...RESTART_FIELDS, status: "pending" }).where(eq(jobs.id, id));
+  await dispatchWorker();
 
   return NextResponse.json({ ok: true });
 }
