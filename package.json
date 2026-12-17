@@ -6,6 +6,7 @@
     "apps/*"
   ],
   "scripts": {
+    "dev": "tsx scripts/dev.ts",
     "db:dev": "tsx scripts/devdb.ts 5434",
     "db:generate": "npm run db:generate -w @dleads/db",
     "db:migrate": "npm run db:migrate -w @dleads/db",
