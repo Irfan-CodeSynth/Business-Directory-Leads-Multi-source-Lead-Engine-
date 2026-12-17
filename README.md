@@ -166,28 +166,42 @@ cp .env apps/web/.env.local
 npm install
 ```
 
-Start the bundled Postgres-compatible dev database (PGlite, no install needed, port **5434**):
+One command starts everything — the bundled dev database (PGlite on port **5434**), the
+migrations and seed, the dashboard, and the queue worker inside it:
 
 ```bash
-npm run db:dev
-```
-
-In a second terminal, create the tables and the sign-in user:
-
-```bash
-npm run db:migrate
-npm run db:seed
-```
-
-Then run the two processes that do the work:
-
-```bash
-npm run worker   # polls the jobs table, collects, enriches, writes the ledger
-npm run web      # dashboard on http://localhost:3111
+npm run dev      # dashboard on http://localhost:3111, worker included
 ```
 
 Sign in with `ADMIN_EMAIL` / `ADMIN_PASSWORD` from `.env` (default `team@example.com` /
-`devpassword`). Keep the worker running while a job is active — it is what drains the queue.
+`devpassword`). There is no second terminal to keep open: the dashboard starts the worker itself and
+the header shows its state — **Worker live · running job #N** while it works, **waiting for jobs**
+when the queue is empty.
+
+### Starting and stopping the worker
+
+The header has a **Stop worker** / **Start worker** button (also `POST /api/worker` with
+`{"action":"stop"}` or `{"action":"start"}`; `GET /api/worker` returns its state and recent log).
+
+- **Start** — the worker begins polling at once; queued runs start straight away. A new or re-run job
+  wakes it immediately instead of waiting for the next poll.
+- **Stop** — an idle worker stops at once. A busy one gets `WORKER_STOP_GRACE_MS` (8 s) to finish; after
+  that it is ended and its job goes back to **pending**, so the next Start resumes it ("already
+  collected" listings are not written twice).
+- **Crashes** restart by themselves (2 s, backing off to a minute), and the job it was on is put back in
+  the queue first. Hover the badge to see the worker's last log lines.
+
+The worker is the same program as before (`apps/worker/src/index.ts`), run as a child process of the
+dashboard's server, so a scraper crash cannot take the dashboard down. Two settings change this:
+
+| Variable | Effect |
+|---|---|
+| `WORKER_AUTOSTART=false` | the dashboard boots with the worker stopped; press Start when you want it |
+| `WORKER_EMBEDDED=false` | this dashboard never runs a worker (use `npm run worker` or the GitHub Actions one) |
+
+The separate commands still work if you prefer them: `npm run db:dev`, `npm run db:migrate`,
+`npm run db:seed`, `npm run web` (which now includes the worker), and `npm run worker` for a
+standalone worker with `WORKER_EMBEDDED=false` on the dashboard.
 
 `yelp` and `hotfrog` stay inert until `APIFY_API_TOKEN` has a value, so a fresh clone costs nothing.
 With the token empty, picking one of them on the New run form says so and the worker marks the source
@@ -212,13 +226,14 @@ does not have this property.
 
 | Command | Purpose |
 |---|---|
+| `npm run dev` | dev database + migrations + dashboard with the worker inside — the one you normally want |
 | `npm run db:dev` | bundled PGlite server on 5434 |
 | `npm run db:generate` | emit a Drizzle migration from schema changes |
 | `npm run db:migrate` | apply migrations |
 | `npm run db:seed` | upsert the admin user + the worker heartbeat row |
-| `npm run worker` | local worker (`tsx watch`) |
+| `npm run worker` | standalone worker (`tsx watch`), for a dashboard run with `WORKER_EMBEDDED=false` |
 | `npm run worker:once` | drain the queue and exit (used by the GitHub Actions worker) |
-| `npm run web` | Next.js dashboard |
+| `npm run web` | Next.js dashboard, which starts the worker too |
 | `npm test` | db + worker + web unit tests |
 
 Direct adapter smoke test, no job needed:
@@ -307,10 +322,12 @@ turns order numbers and dates into "contact details".
    `APIFY_API_TOKEN` if you want the "token not set" notice to be accurate: the web only checks
    whether a token exists, it never calls Apify, and the worker on your machine holds the one that
    spends money. Leave both unset and the dashboard simply treats the paid sources as switched off.
-3. **Worker** — runs locally with `npm run worker`, pointed at Neon over SSL. An always-on cloud
-   worker polls constantly and would exhaust Neon's 100 CU-hours/month free compute (and Render's
-   750 instance hours) within days; running it on your machine keeps the bill at zero and lets the
-   database sleep in between.
+3. **Worker** — the dashboard runs it, wherever the dashboard runs: on Render it starts with the web
+   service and sleeps with it (a free service spins down after ~15 idle minutes, so Neon sleeps too).
+   On Render the worker reads the same environment, so the blueprint's variables are also the
+   worker's — `OSM_USER_AGENT` included, and `APIFY_API_TOKEN` now really spends money there.
+   To keep scraping on your own machine instead, set `WORKER_EMBEDDED=false` on Render and run
+   `npm run worker` locally, pointed at Neon over SSL.
 
    **Or let GitHub run it (no machine left on).** `.github/workflows/worker.yml` starts every 10
    minutes, asks the database whether any job is waiting (a few seconds, nothing installed), and only

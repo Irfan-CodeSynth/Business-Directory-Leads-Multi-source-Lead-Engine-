@@ -4,7 +4,6 @@ import { db } from "./db.js";
 import { claimJob, closeOrphanedSourceStats, processJob, requeueRunningJobs } from "./job.js";
 import { heartbeat, WORKER_VERSION } from "./heartbeat.js";
 import { osmConfig } from "./adapters/osm.js";
-import { sleep } from "./adapters/types.js";
 
 const POLL_MS = Number(process.env.POLL_INTERVAL_MS ?? 5000);
 const HEARTBEAT_STALE_MS = Number(process.env.WORKER_HEARTBEAT_STALE_MS ?? 120_000);
@@ -14,11 +13,44 @@ const HEARTBEAT_STALE_MS = Number(process.env.WORKER_HEARTBEAT_STALE_MS ?? 120_0
 const ONCE = process.argv.includes("--once") || /^(1|true|yes|on)$/i.test(process.env.WORKER_ONCE?.trim() ?? "");
 
 let stopping = false;
-process.on("SIGINT", () => {
-  console.log("\nstopping after this job (Ctrl-C again to force)");
-  if (stopping) process.exit(130);
+// Resolves the idle sleep early, so a "wake" from the dashboard (a job was just queued)
+// or a stop request is acted on at once instead of after the next poll interval.
+let interruptIdle: (() => void) | null = null;
+function requestStop(reason: string): void {
+  if (stopping) return;
+  console.log(reason);
   stopping = true;
+  interruptIdle?.();
+}
+process.on("SIGINT", () => {
+  if (stopping) process.exit(130);
+  requestStop("\nstopping after this job (Ctrl-C again to force)");
 });
+process.on("SIGTERM", () => requestStop("stop requested · finishing after this job"));
+
+// Started by the dashboard (`apps/web/src/lib/workerSupervisor.ts`) the worker has an IPC
+// channel: "wake" means a job was just queued, "stop" is the dashboard's Stop button, and
+// a closed channel means the dashboard itself went away, so this worker goes with it.
+if (process.send) {
+  process.on("message", (msg: unknown) => {
+    const type = typeof msg === "object" && msg !== null ? (msg as { type?: unknown }).type : undefined;
+    if (type === "wake") interruptIdle?.();
+    else if (type === "stop") requestStop("stop requested from the dashboard · finishing after this job");
+  });
+  process.on("disconnect", () => requestStop("dashboard closed · worker stopping"));
+}
+
+function idle(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      interruptIdle = null;
+      resolve();
+    }
+    interruptIdle = done;
+  });
+}
 
 // A database still waking up (Neon suspends free-tier compute) must not kill the
 // worker before it starts polling; the loop retries from the next tick.
@@ -76,7 +108,7 @@ for (;;) {
       console.log("queue empty · worker exiting");
       break;
     }
-    await sleep(POLL_MS);
+    await idle(POLL_MS);
     continue;
   }
 

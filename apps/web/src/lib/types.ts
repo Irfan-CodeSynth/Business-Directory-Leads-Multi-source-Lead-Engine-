@@ -87,6 +87,14 @@ export interface WorkerStatus {
   online: boolean;
   /** Jobs are run by the scheduled cloud worker, so "offline" between runs is normal. */
   hosted: boolean;
+  /** The worker this dashboard runs itself, which the header's Start / Stop controls. */
+  embedded: {
+    enabled: boolean;
+    wanted: boolean;
+    running: boolean;
+    restarts: number;
+    lastError: string | null;
+  };
 }
 
 export interface DashboardStats {

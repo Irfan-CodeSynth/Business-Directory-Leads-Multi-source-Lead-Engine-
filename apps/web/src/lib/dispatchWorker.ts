@@ -1,4 +1,5 @@
 import "server-only";
+import { wakeWorker } from "./workerSupervisor";
 
 /**
  * Starts the hosted worker (`.github/workflows/worker.yml`) right away instead of
@@ -7,6 +8,8 @@ import "server-only";
  * job is already in the table and the next scheduled run will take it.
  */
 export async function dispatchWorker(): Promise<void> {
+  // The worker this server runs itself (if any) picks the job up now, not at its next poll.
+  wakeWorker();
   const token = process.env.GITHUB_DISPATCH_TOKEN?.trim();
   const repo = process.env.GITHUB_REPO?.trim();
   if (!token || !repo) return;

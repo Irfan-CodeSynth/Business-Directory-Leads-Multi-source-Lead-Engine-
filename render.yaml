@@ -1,9 +1,9 @@
-# Render blueprint: the dashboard only.
+# Render blueprint: the dashboard, which also runs the queue worker as a child process.
 #
-# The worker is intentionally absent. An always-on worker polls the queue every few seconds, which
-# keeps a free Postgres awake continuously and burns Neon's 100 CU-hours and Render's 750 instance
-# hours within days. Run the worker on your own machine with `npm run worker` instead; the dashboard
-# here stays reachable from anywhere.
+# The worker lives and sleeps with the dashboard: a free Render service spins down after ~15 idle
+# minutes, the worker with it, so Neon can sleep too. Use Stop worker in the header to pause it, or
+# set WORKER_EMBEDDED=false here to keep scraping on your own machine (`npm run worker`) instead.
+# The worker needs OSM_USER_AGENT (a real contact address) set below to use the free map source.
 services:
   - type: web
     name: directory-leads-web
@@ -47,4 +47,7 @@ services:
       # Apify; it only says whether a token is present at all, so leaving it blank is a valid choice
       # (the New run form then reports the paid sources as switched off).
       - key: APIFY_API_TOKEN
+        sync: false
+      # Nominatim / Overpass refuse placeholder addresses; put a real contact here.
+      - key: OSM_USER_AGENT
         sync: false
