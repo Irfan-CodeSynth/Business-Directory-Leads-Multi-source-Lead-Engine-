@@ -506,6 +506,26 @@ describe("createApifyAdapter().search", () => {
     expect((err as Error).message).toContain("TIMED-OUT");
   });
 
+  it("keeps what a timed-out run had already collected", async () => {
+    const made = harness({
+      source: "yelp",
+      runBody: { id: "run1", defaultDatasetId: "ds1", status: "TIMED-OUT" },
+      items: [yelpItem()],
+    });
+    const outcome = await made.adapter.search(unit, made.hooks);
+    expect(outcome.emitted).toBe(1);
+  });
+
+  it("fails when the run did not succeed and left nothing", async () => {
+    const made = harness({
+      source: "yelp",
+      runBody: { id: "run1", defaultDatasetId: "ds1", status: "FAILED" },
+      items: [yelpItem()],
+    });
+    const err = await made.adapter.search(unit, made.hooks).catch((e: unknown) => e);
+    expect((err as Error).message).toContain("FAILED");
+  });
+
   it("refuses to start without a token, at no request cost", async () => {
     const made = harness({ source: "yelp", items: [], config: { ...testConfig, token: "  " } });
     const err = await made.adapter.search(unit, made.hooks).catch((e: unknown) => e);

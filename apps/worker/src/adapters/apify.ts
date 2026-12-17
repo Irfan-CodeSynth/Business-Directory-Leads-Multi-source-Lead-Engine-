@@ -62,7 +62,7 @@ export function apifyConfig(): ApifyConfig {
     yelpActor: (process.env.APIFY_YELP_ACTOR ?? "memo23/yelp-scraper").trim(),
     hotfrogActor: (process.env.APIFY_HOTFROG_ACTOR ?? "solidcode/hotfrog-scraper").trim(),
     country: (process.env.APIFY_COUNTRY ?? "us").trim(),
-    runTimeoutS: positiveInt("APIFY_RUN_TIMEOUT_S", 300),
+    runTimeoutS: positiveInt("APIFY_RUN_TIMEOUT_S", 900),
     pollIntervalMs: positiveInt("APIFY_POLL_INTERVAL_MS", 5000),
   };
 }
@@ -540,7 +540,12 @@ export function createApifyAdapter(options: ApifyAdapterOptions): SourceAdapter 
         statusMessage = next.statusMessage ?? statusMessage;
       }
       if (stopped) return { emitted, requestsUsed: hooks.budget.spent(), stopped };
-      if (status && status !== "SUCCEEDED") {
+      // A run Apify ended on its timeout has still written (and billed) whatever it scraped
+      // so far, so those rows are read and kept; only an empty one is an error.
+      const timedOut = status === "TIMED-OUT" && !!datasetId;
+      const timeoutError = () =>
+        new Error(`${source} ${label}: run TIMED-OUT after ${cfg.runTimeoutS}s with no results (raise APIFY_RUN_TIMEOUT_S or lower max items)`);
+      if (status && status !== "SUCCEEDED" && !timedOut) {
         const why =
           status === "TIMED-OUT"
             ? " (raise APIFY_RUN_TIMEOUT_S or lower max items)"
@@ -563,6 +568,12 @@ export function createApifyAdapter(options: ApifyAdapterOptions): SourceAdapter 
       // Billed for everything the Actor returned, even the rows it oversupplied past
       // the cap or that turned out not to be businesses.
       spend.charge(results.length);
+      if (timedOut) {
+        if (results.length === 0) throw timeoutError();
+        hooks.log(
+          `${source}: run hit APIFY_RUN_TIMEOUT_S (${cfg.runTimeoutS}s); keeping the ${results.length} result(s) it had collected`,
+        );
+      }
 
       // An Actor the directory stopped serving exits `SUCCEEDED` with an empty dataset and
       // explains itself in `statusMessage`. Passing that through is the difference between
