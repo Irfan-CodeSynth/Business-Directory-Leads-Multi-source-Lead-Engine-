@@ -33,6 +33,8 @@ jobs:
       ENRICH_USER_AGENT: ${{ vars.ENRICH_USER_AGENT }}
       APIFY_MONTHLY_RESULT_CAP: ${{ vars.APIFY_MONTHLY_RESULT_CAP || '1500' }}
       APIFY_COUNTRY: ${{ vars.APIFY_COUNTRY || 'us' }}
+      # A Yelp run for 100 listings with details regularly needs more than 5 minutes.
+      APIFY_RUN_TIMEOUT_S: ${{ vars.APIFY_RUN_TIMEOUT_S || '900' }}
       POOL_MAX: "1"
     steps:
       - name: Check for pending jobs
