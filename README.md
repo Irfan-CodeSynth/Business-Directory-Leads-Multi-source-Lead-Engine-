@@ -199,6 +199,11 @@ dashboard's server, so a scraper crash cannot take the dashboard down. Two setti
 | `WORKER_AUTOSTART=false` | the dashboard boots with the worker stopped; press Start when you want it |
 | `WORKER_EMBEDDED=false` | this dashboard never runs a worker (use `npm run worker` or the GitHub Actions one) |
 
+On **Vercel** (or Netlify / Lambda) the dashboard never runs the worker, whatever these say: a
+serverless function is frozen seconds after it answers, so a worker there would die mid-run. Use the
+GitHub Actions worker for a Vercel dashboard ([Deployment](#deployment-0month), step 3) — with
+`GITHUB_DISPATCH_TOKEN` set, a new run starts it within seconds.
+
 The separate commands still work if you prefer them: `npm run db:dev`, `npm run db:migrate`,
 `npm run db:seed`, `npm run web` (which now includes the worker), and `npm run worker` for a
 standalone worker with `WORKER_EMBEDDED=false` on the dashboard.

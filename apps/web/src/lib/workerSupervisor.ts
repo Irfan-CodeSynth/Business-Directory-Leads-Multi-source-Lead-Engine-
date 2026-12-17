@@ -71,9 +71,18 @@ function sup(): Supervisor {
 const truthy = (v: string | undefined) => /^(1|true|yes|on)$/i.test(v?.trim() ?? "");
 const falsy = (v: string | undefined) => /^(0|false|no|off)$/i.test(v?.trim() ?? "");
 
-/** On unless WORKER_EMBEDDED=false (e.g. a dashboard host that must never scrape). */
+/**
+ * Serverless hosts (Vercel, Netlify, AWS Lambda) freeze or end a function seconds after it
+ * answers, so a child process there would be killed mid-run in every function instance. On
+ * those the dashboard never runs the worker; the GitHub Actions worker is the hosted one.
+ */
+export function serverlessHost(): boolean {
+  return !!(process.env.VERCEL || process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME);
+}
+
+/** On unless WORKER_EMBEDDED=false, or the dashboard runs on a serverless host. */
 export function embeddedEnabled(): boolean {
-  return !falsy(process.env.WORKER_EMBEDDED);
+  return !serverlessHost() && !falsy(process.env.WORKER_EMBEDDED);
 }
 
 /** Start the worker together with the server unless WORKER_AUTOSTART=false. */
