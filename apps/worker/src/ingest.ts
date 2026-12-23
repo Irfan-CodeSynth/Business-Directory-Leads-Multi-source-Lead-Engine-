@@ -1,10 +1,11 @@
-import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import {
   dedupKeyFor,
   knownBusinesses,
   leadContacts,
   leadSources,
   leads,
+  phonesE164,
   type Db,
   type DedupFields,
   type Source,
@@ -36,6 +37,10 @@ export interface LedgerLookup {
  * then the tiers this lead could have produced for itself — the same order
  * `dedupKeyFor` uses, so a lead keyed by phone is recognised by phone.
  *
+ * A phone number is identity on its own: directories spell one business many ways, and
+ * the same number twice is the duplicate nobody wants to call. The weaker tiers still
+ * need the name to agree.
+ *
  * `x:` and `n:` keys embed their source, so the exact-key lookup already stops them
  * matching across sources; they need no alias query.
  */
@@ -50,14 +55,8 @@ export function ledgerLookups(
     lookups.push({ tier: "id", where: sql`${knownBusinesses.externalIds} ->> ${source} = ${id}` });
   }
   lookups.push({ tier: "key", where: eq(knownBusinesses.dedupKey, f.key) });
-  if (f.phoneE164) {
-    lookups.push({
-      tier: "p",
-      where: and(
-        eq(knownBusinesses.phoneE164, f.phoneE164),
-        eq(knownBusinesses.nameKey, f.nameKey),
-      ) as SQL,
-    });
+  if (f.phones.length) {
+    lookups.push({ tier: "p", where: inArray(knownBusinesses.phoneE164, f.phones) });
   }
   if (f.postalCode) {
     lookups.push({
@@ -86,26 +85,69 @@ export async function findLedgerMatch(
   source: string,
   externalId: string | null | undefined,
   fields: DedupFields,
+  country?: string | null,
 ): Promise<LedgerMatch | null> {
+  let phoneless: LedgerMatch | null = null;
   for (const lookup of ledgerLookups(source, externalId, fields)) {
+    if (phoneless && lookup.tier !== "key" && lookup.tier !== "p") break;
     // The join is what makes job deletion safe: the ledger has no FK on purpose, so
     // a row whose lead was deleted must never be matched — otherwise the merge would
     // write a source link against a lead that no longer exists.
     const [row] = await store
-      .select({ leadId: knownBusinesses.leadId, jobId: knownBusinesses.jobId })
+      .select({ leadId: knownBusinesses.leadId, jobId: knownBusinesses.jobId, phone: knownBusinesses.phoneE164 })
       .from(knownBusinesses)
       .innerJoin(leads, eq(leads.id, knownBusinesses.leadId))
       .where(lookup.where)
+      .orderBy(asc(knownBusinesses.leadId))
       .limit(1);
-    if (row) return { leadId: row.leadId, jobId: row.jobId, tier: lookup.tier };
+    if (row) {
+      const match: LedgerMatch = { leadId: row.leadId, jobId: row.jobId, tier: lookup.tier };
+      // A listing we know without a number may now publish one that another lead already
+      // has. Filling it in would put one number on two leads, so the owner is asked first.
+      if (lookup.tier !== "id" || row.phone || !fields.phones.length) return match;
+      phoneless = match;
+    } else if (lookup.tier === "p") {
+      const second = await findBySecondNumber(store, fields.phones, country);
+      if (second) return second;
+    }
+  }
+  return phoneless;
+}
+
+/**
+ * The ledger indexes one number per business, but a listing can publish two in one
+ * field ("512-555-0123; 512-555-0199"). The raw field is kept, so the other number is
+ * found by its digits there and confirmed by parsing the field again.
+ */
+async function findBySecondNumber(
+  store: Store,
+  phones: string[],
+  country?: string | null,
+): Promise<LedgerMatch | null> {
+  for (const phone of phones) {
+    const rows = await store
+      .select({ leadId: knownBusinesses.leadId, jobId: knownBusinesses.jobId, phone: knownBusinesses.phone })
+      .from(knownBusinesses)
+      .innerJoin(leads, eq(leads.id, knownBusinesses.leadId))
+      .where(
+        and(
+          sql`length(regexp_replace(${knownBusinesses.phone}, '[^0-9]', '', 'g')) > 13`,
+          sql`strpos(regexp_replace(${knownBusinesses.phone}, '[^0-9]', '', 'g'), ${phone.slice(-7)}) > 0`,
+        ),
+      )
+      .orderBy(asc(knownBusinesses.leadId));
+    const row = rows.find((candidate) => phonesE164(candidate.phone, country).includes(phone));
+    if (row) return { leadId: row.leadId, jobId: row.jobId, tier: "p" };
   }
   return null;
 }
 
-export function identityOf(raw: RawLead, source: string): DedupFields {
+export function identityOf(raw: RawLead, source: string, country?: string | null): DedupFields {
   return dedupKeyFor({
     name: raw.name,
     phone: raw.phone,
+    otherPhones: raw.otherPhones,
+    country,
     postalCode: raw.postalCode,
     city: raw.city,
     region: raw.region,
@@ -120,7 +162,7 @@ export function identityOf(raw: RawLead, source: string): DedupFields {
  * enriched from its website must not be overwritten by a second, thinner record of
  * the same business.
  */
-async function fillBlanks(store: Store, leadId: number, raw: RawLead, fields: DedupFields): Promise<void> {
+export async function fillBlanks(store: Store, leadId: number, raw: RawLead, fields: DedupFields): Promise<void> {
   await store
     .update(leads)
     .set({
@@ -239,10 +281,10 @@ function emailSourceOf(source: Source): "import" | "profile" {
 /** Records one collected business. Returns what happened so the caller can count it. */
 export async function ingestLead(
   db: Db,
-  args: { jobId: number; source: Source; raw: RawLead },
+  args: { jobId: number; source: Source; raw: RawLead; country?: string | null },
 ): Promise<IngestOutcome> {
-  const { jobId, source, raw } = args;
-  const fields = identityOf(raw, source);
+  const { jobId, source, raw, country } = args;
+  const fields = identityOf(raw, source, country);
 
   return db.transaction(async (tx) => {
     const [alreadyCollected] = await tx
@@ -252,7 +294,7 @@ export async function ingestLead(
       .limit(1);
     if (alreadyCollected) return "skipped";
 
-    const match = await findLedgerMatch(tx, source, raw.externalId, fields);
+    const match = await findLedgerMatch(tx, source, raw.externalId, fields, country);
     if (match) {
       await fillBlanks(tx, match.leadId, raw, fields);
       await attachSource(tx, match.leadId, source, raw);

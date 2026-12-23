@@ -5,10 +5,12 @@
  * The domain — not the listing — owns the details, so a chain of five stores costs one
  * crawl, and `website_observations` makes that crawl cost nothing for the next job.
  */
-import { and, eq, gte, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, ne, sql } from "drizzle-orm";
 import {
   jobSourceStats,
+  knownBusinesses,
   leads,
+  phonesE164,
   websiteObservations,
   type Db,
   type EmailSource,
@@ -39,6 +41,8 @@ export interface EnrichDeps {
   fetchPage?: PageFetcher;
   config?: Partial<EnrichConfig>;
   log?: (message: string) => void;
+  /** The run's country, which a site's local phone format is read in. */
+  country?: string | null;
   /** Called after each host is finished; throws to stop the pass at a checkpoint. */
   checkpoint?: () => Promise<void>;
   progress?: (done: number, total: number) => Promise<void>;
@@ -82,7 +86,7 @@ export async function enrichLeads(db: Db, jobId: number, deps: EnrichDeps = {}):
     }
 
     for (const lead of group) {
-      await applyDetails(db, lead, details);
+      await applyDetails(db, lead, details, deps.country);
       stats.leadsEnriched++;
       perSource.set(lead.source, (perSource.get(lead.source) ?? 0) + 1);
     }
@@ -164,7 +168,7 @@ async function recordObservation(db: Db, host: string, details: SiteDetails, pag
     });
 }
 
-async function applyDetails(db: Db, lead: Lead, details: SiteDetails): Promise<void> {
+async function applyDetails(db: Db, lead: Lead, details: SiteDetails, country?: string | null): Promise<void> {
   const fromProfile = lead.emailsFromProfile ?? [];
   const emails = [...new Set([...fromProfile, ...details.emails])];
   const source: EmailSource =
@@ -174,10 +178,28 @@ async function applyDetails(db: Db, lead: Lead, details: SiteDetails): Promise<v
     await upsertContacts(db, lead.id, emails, details.socials, source);
   }
   // The listing's own number stays authoritative; the site's fills only a gap.
-  if (!lead.phone && details.phone) {
-    await db.update(leads).set({ phone: details.phone }).where(and(eq(leads.id, lead.id), sql`phone is null`));
-  }
+  if (!lead.phone && details.phone) await fillPhone(db, lead.id, details.phone, country);
   await db.update(leads).set({ enriched: true }).where(eq(leads.id, lead.id));
+}
+
+/** One number stays on one lead: a number another lead already has is not copied here. */
+async function fillPhone(db: Db, leadId: number, phone: string, country?: string | null): Promise<void> {
+  const numbers = phonesE164(phone, country);
+  if (numbers.length) {
+    const [owner] = await db
+      .select({ id: leads.id })
+      .from(leads)
+      .where(and(inArray(leads.phoneE164, numbers), ne(leads.id, leadId)))
+      .limit(1);
+    if (owner) return;
+  }
+  const set = { phone, phoneE164: numbers[0] ?? null };
+  await db.update(leads).set(set).where(and(eq(leads.id, leadId), sql`${leads.phone} is null`));
+  // The ledger learns it too, or the next source to list this number would not match.
+  await db
+    .update(knownBusinesses)
+    .set(set)
+    .where(and(eq(knownBusinesses.leadId, leadId), sql`${knownBusinesses.phone} is null`));
 }
 
 async function addEnriched(db: Db, jobId: number, source: Source, count: number): Promise<void> {

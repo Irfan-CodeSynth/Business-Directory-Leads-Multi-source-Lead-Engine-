@@ -1,5 +1,6 @@
 import { and, eq, ne, sql } from "drizzle-orm";
 import {
+  bySourcePriority,
   isSearchSpec,
   jobSourceStats,
   jobs,
@@ -162,6 +163,11 @@ function adapterFor(source: Source, job: Job, spend: ResultSpend): SourceAdapter
   return createOsmAdapter({ config: osmConfig() });
 }
 
+/** What a phone number without its `+` is read in; null on imports and legacy matrix jobs. */
+export function countryOf(job: Pick<Job, "searchSpec">): string | null {
+  return isSearchSpec(job.searchSpec) ? job.searchSpec.country : null;
+}
+
 /** A file import is one pass over the list; a directory source is one search. */
 export function workUnits(
   source: Source,
@@ -197,6 +203,7 @@ async function runSource(
   const budget = makeBudget(
     source === "csv" ? Number.POSITIVE_INFINITY : Number(process.env.JOB_MAX_REQUESTS ?? 400),
   );
+  const country = countryOf(job);
   const total = zero();
   let pending = zero();
   let requestsFlushed = 0;
@@ -222,7 +229,7 @@ async function runSource(
 
   const hooks: SearchHooks = {
     emit: async (raw: RawLead) => {
-      pending[await ingestLead(db, { jobId: job.id, source, raw })]++;
+      pending[await ingestLead(db, { jobId: job.id, source, raw, country })]++;
       if (pending.created + pending.skipped + pending.merged >= 10) await flush();
       if (await isCancelRequested(db, job.id)) throw new JobCancelled();
     },
@@ -289,7 +296,7 @@ export async function processJob(db: Db, job: Job, deps: JobDeps = {}): Promise<
     .from(jobSourceStats)
     .where(eq(jobSourceStats.jobId, job.id));
   const finished = new Set(statRows.filter((s) => s.status === "done").map((s) => s.source));
-  const toRun = job.sources.filter((source) => !finished.has(source));
+  const toRun = job.sources.filter((source) => !finished.has(source)).sort(bySourcePriority);
   for (const source of job.sources.filter((s) => finished.has(s))) {
     log(`${source}: already finished, left as it is`);
   }
@@ -385,6 +392,7 @@ export async function processJob(db: Db, job: Job, deps: JobDeps = {}): Promise<
       .set({ phase: "enriching", phaseTotal: null, phaseDone: 0 })
       .where(eq(jobs.id, job.id));
     await enrichLeads(db, job.id, {
+      country: countryOf(job),
       fetchPage: deps.fetchPage,
       config: deps.enrich,
       log,

@@ -25,6 +25,7 @@
     "bcryptjs": "^2.4.3",
     "dotenv": "^16.4.5",
     "drizzle-orm": "^0.36.4",
+    "libphonenumber-js": "^1.13.19",
     "postgres": "^3.4.5"
   },
   "devDependencies": {

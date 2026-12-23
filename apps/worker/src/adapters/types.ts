@@ -10,6 +10,8 @@ export interface RawLead {
   externalId: string;
   name: string;
   phone?: string | null;
+  /** Further numbers on the same listing. Used to recognise duplicates, never displayed. */
+  otherPhones?: string[];
   website?: string | null;
   profileUrl?: string | null;
   address?: string | null;

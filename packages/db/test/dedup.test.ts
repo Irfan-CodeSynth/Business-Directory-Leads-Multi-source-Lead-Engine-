@@ -6,6 +6,7 @@ import {
   isGenericName,
   nameKey,
   phoneE164,
+  phonesE164,
   websiteHost,
   zip5,
 } from "../src/dedup.js";
@@ -21,7 +22,7 @@ describe("phoneE164", () => {
       "+1 (512) 555 0123",
       "  5125550123  ",
     ];
-    const keys = new Set(forms.map(phoneE164));
+    const keys = new Set(forms.map((form) => phoneE164(form)));
     expect(keys).toEqual(new Set(["+15125550123"]));
   });
 
@@ -36,6 +37,26 @@ describe("phoneE164", () => {
     // Without the plus there is no way to tell a country code from a local trunk
     // prefix, so the address/host tiers have to carry the match instead.
     expect(phoneE164("020 7183 8750")).toBeNull();
+  });
+
+  it("reads a local format in the run's country", () => {
+    expect(phoneE164("020 7183 8750", "GB")).toBe("+442071838750");
+    expect(phoneE164("+44 (0)20 7183 8750")).toBe("+442071838750");
+    expect(phoneE164("0044 20 7183 8750", "GB")).toBe("+442071838750");
+    // Ten digits that would pass for a US number are an Indian mobile in an Indian run.
+    expect(phoneE164("98123 45678", "IN")).toBe("+919812345678");
+    expect(phoneE164("(512) 555-0123", "US")).toBe("+15125550123");
+    expect(phoneE164("(512) 555-0123", "GB")).toBeNull();
+    expect(phoneE164("(512) 555-0123", "ZZ")).toBe("+15125550123");
+  });
+
+  it("finds both numbers in a field that lists two", () => {
+    const both = ["+15125550123", "+15125550199"];
+    expect(phonesE164("512-555-0123; 512-555-0199")).toEqual(both);
+    expect(phonesE164("(512) 555-0123 / (512) 555-0199")).toEqual(both);
+    expect(phonesE164("512-555-0123 or 512-555-0199")).toEqual(both);
+    expect(phonesE164("030/901820", "DE")).toEqual(["+4930901820"]);
+    expect(phonesE164("call us")).toEqual([]);
   });
 
   it("returns null rather than guessing", () => {

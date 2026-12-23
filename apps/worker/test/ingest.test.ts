@@ -105,6 +105,40 @@ describe("ingestLead", () => {
     expect(links.map((l) => l.source).sort()).toEqual(["csv", "osm"]);
   });
 
+  it("keeps one lead per number even when every source spells the name differently", async () => {
+    const job = await newJob({ sources: ["osm", "csv"] });
+    await ingest(job.id, "osm", lead({ website: null }));
+    const other = { postalCode: null, city: null, region: null };
+    expect(
+      await ingest(job.id, "csv", lead({ ...other, externalId: "j1r0", name: "Acme Drain & Sewer", phone: "512.555.0142" })),
+    ).toBe("merged");
+
+    const saved = await rows(leads);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ name: "Acme Plumbing", source: "osm", website: "https://acmeplumbing.com" });
+  });
+
+  it("matches on any number of a listing that publishes two", async () => {
+    const job = await newJob({ sources: ["osm", "csv"] });
+    await ingest(job.id, "osm", lead({ phone: "512-555-0142; 512-555-0143" }));
+    const bare = { postalCode: null, website: null };
+    expect(await ingest(job.id, "csv", lead({ ...bare, externalId: "a", name: "Second Line", phone: "(512) 555-0143" }))).toBe("merged");
+    expect(
+      await ingest(job.id, "csv", lead({ ...bare, externalId: "b", name: "Alt Line", phone: "512-555-0177", otherPhones: ["5125550142"] })),
+    ).toBe("merged");
+    expect(await ingest(job.id, "csv", lead({ ...bare, externalId: "c", name: "Else Co", phone: "512-555-0144" }))).toBe("created");
+    expect(await rows(leads)).toHaveLength(2);
+  });
+
+  it("does not copy a number onto a known lead when another lead already has it", async () => {
+    const job = await newJob();
+    await ingest(job.id, "osm", lead({ externalId: "a", name: "Quiet Pipes", phone: null, postalCode: null, website: null }));
+    await ingest(job.id, "osm", lead({ externalId: "b" }));
+    const later = await newJob();
+    expect(await ingest(later.id, "osm", lead({ externalId: "a", name: "Quiet Pipes", postalCode: null, website: null }))).toBe("merged");
+    expect((await rows(leads)).filter((l) => l.phoneE164 === "+15125550142")).toHaveLength(1);
+  });
+
   it("recognises the same business by name and postcode when the phone is missing", async () => {
     const job = await newJob();
     await ingest(job.id, "osm", lead());
