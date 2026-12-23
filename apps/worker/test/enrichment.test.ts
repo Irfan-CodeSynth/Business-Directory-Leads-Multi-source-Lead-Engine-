@@ -128,6 +128,9 @@ describe("enrichLeads host cache", () => {
     });
     await enrichLeads(db, first.id, { fetchPage: crawl.fetchPage, config: fast });
 
+    // Gone, or its number would rightly stay with it instead of going to the next lead.
+    await db.delete(leads).where(eq(leads.jobId, first.id));
+
     const second = await newJob();
     const lead = await newLead(second.id, { externalId: "b", dedupKey: "n:osm:b" });
     const rerun = site({});
@@ -275,6 +278,24 @@ describe("enrichLeads host cache", () => {
     const rows = await db.select().from(leads).where(eq(leads.jobId, job.id));
     expect(rows.find((r) => r.id === blank.id)!.phone).toBe("+1 512 555 0142");
     expect(rows.find((r) => r.id === taken.id)!.phone).toBe("(512) 555-0199");
+  });
+
+  it("does not copy a site's number onto a second lead", async () => {
+    const job = await newJob();
+    await newLead(job.id, { externalId: "a", dedupKey: "n:osm:a" });
+    await newLead(job.id, { externalId: "b", dedupKey: "n:osm:b" });
+    const { fetchPage } = site({
+      "https://acmeplumbing.com": `<script type="application/ld+json">${JSON.stringify({
+        "@type": "LocalBusiness",
+        telephone: "+1 512 555 0142",
+      })}</script>`,
+    });
+
+    await enrichLeads(db, job.id, { fetchPage, config: fast });
+
+    const rows = await db.select().from(leads).where(eq(leads.jobId, job.id));
+    expect(rows.map((r) => r.phoneE164).filter(Boolean)).toEqual(["+15125550142"]);
+    expect(rows.filter((r) => r.phone)).toHaveLength(1);
   });
 
   it("does nothing at all when enrichment is switched off", async () => {

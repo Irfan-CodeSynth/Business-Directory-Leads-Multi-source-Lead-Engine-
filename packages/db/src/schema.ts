@@ -20,6 +20,17 @@ export const sources = ["osm", "csv", "yelp", "hotfrog"] as const;
 export type Source = (typeof sources)[number];
 
 /**
+ * Whose record is kept when several sources list one phone number, best first. A run
+ * collects in this order whatever order the sources were ticked in, because the first
+ * record in is the one the later ones join.
+ */
+export const sourcePriority: readonly Source[] = ["csv", "osm", "yelp", "hotfrog"];
+
+export function bySourcePriority(a: Source, b: Source): number {
+  return sourcePriority.indexOf(a) - sourcePriority.indexOf(b);
+}
+
+/**
  * Sources that bill for every result they hand back, so they share one monthly
  * spend cap (`APIFY_MONTHLY_RESULT_CAP`). `job_source_stats.results_pulled` counts
  * them; `osm` and `csv` cost nothing and are not in this list.

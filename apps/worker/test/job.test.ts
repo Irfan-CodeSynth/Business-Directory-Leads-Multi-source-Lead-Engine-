@@ -302,6 +302,34 @@ describe("processJob", () => {
     expect(await db.select({ id: leads.id }).from(leads).where(eq(leads.jobId, job.id))).toHaveLength(3);
   });
 
+  it("keeps one lead, the map's, when three sources list one number", async () => {
+    // Ticked worst-first on purpose: the order must not decide who wins.
+    const job = await newJob({
+      sources: ["hotfrog", "yelp", "osm"],
+      searchSpec: { keyword: "plumber", category: "any", country: "GB", state: null, city: "London" },
+    });
+    const bare = { postalCode: null, website: null, city: null, region: null };
+    const { built, adapter } = track(
+      harness({
+        osm: new Scripted("osm", [[listing({ name: "Acme Plumbing", phone: "+44 20 7183 8750", website: null })]]),
+        yelp: new Scripted("yelp", [[listing({ ...bare, externalId: "y1", name: "Acme Plumbers London", phone: "020 7183 8750" })]]),
+        hotfrog: new Scripted("hotfrog", [
+          [listing({ ...bare, externalId: "h1", name: "ACME Drains", phone: "(020) 71838750", emails: ["hi@acme.co.uk"] })],
+        ]),
+      }),
+    );
+
+    await processJob(db, job, { adapter, log: quiet, ...noEnrich });
+
+    expect(built).toEqual(["osm", "yelp", "hotfrog"]);
+    const saved = await db.select().from(leads);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ name: "Acme Plumbing", source: "osm", phoneE164: "+442071838750" });
+    const [contacts] = await db.select().from(leadContacts);
+    expect(contacts?.emails).toEqual(["hi@acme.co.uk"]);
+    expect(await jobRow(job.id)).toMatchObject({ status: "done", leadsFound: 1, leadsMerged: 2 });
+  });
+
   it("collects nothing twice when the same job runs again", async () => {
     const job = await newJob();
     const units = [[listing(), listing({ externalId: "n2", name: "Blue Ridge Pipes", phone: "(512) 555-0188" })]];

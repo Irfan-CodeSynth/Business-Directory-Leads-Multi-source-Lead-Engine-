@@ -23,7 +23,14 @@ After collection, each lead with a website is crawled once per **host** (`websit
 `mailto:` and free-text emails, Instagram / Facebook / LinkedIn / X / YouTube / TikTok links, plus
 `application/ld+json` `LocalBusiness` data. A chain of 40 stores on one domain costs one crawl.
 
-Leads are deduplicated with tiered keys (`packages/db/src/dedup.ts`): phone → name+postcode →
+**One phone number is one lead.** When the map, Yelp and HotFrog all list the same number, one lead
+is kept even if they spell the business name differently, and the others only fill in what it lacks
+(email, website, socials). The best source wins, whatever order you ticked them in: your own CSV,
+then the map, Yelp, HotFrog (`sourcePriority` in `packages/db/src/schema.ts`). Numbers are compared
+in international form, reading local formats in the run's country. Branches that publish one central
+number therefore become one lead.
+
+Listings without a phone fall back to tiered keys (`packages/db/src/dedup.ts`): name+postcode →
 name+website host → source external id → name+city (never cross-source). Names are normalised
 ("Acme Plumbing, Inc." ≡ "acme plumbing"), and generic or single-token names are excluded from the
 cross-source ledger so they cannot swallow unrelated businesses.
@@ -48,6 +55,14 @@ business, one phone-call state — and it is why a job's counts are split three 
 Deleting a job removes its leads but not the ledger (a business stays known); the next run that finds
 it again re-points the existing ledger row at the new lead instead of writing a source link against a
 row that is gone.
+
+### Cleaning up duplicates you already have
+
+Runs made before phone matching ignored names can hold the same number twice. `npm run leads:dedupe`
+lists those leads and changes nothing. `npm run leads:dedupe -- --apply` merges each set into one
+lead and deletes the rest, after saving a copy of every deleted lead under `data/`. A lead you have
+worked on (a status other than new, or notes) is the one kept; if two in a set were worked on, both
+stay and are listed for you to decide. It refuses to run while a job is queued or running.
 
 ### How many leads a run brings
 
@@ -238,6 +253,7 @@ does not have this property.
 | `npm run db:seed` | upsert the admin user + the worker heartbeat row |
 | `npm run worker` | standalone worker (`tsx watch`), for a dashboard run with `WORKER_EMBEDDED=false` |
 | `npm run worker:once` | drain the queue and exit (used by the GitHub Actions worker) |
+| `npm run leads:dedupe` | preview the saved leads that share a phone number; add `-- --apply` to merge them |
 | `npm run web` | Next.js dashboard, which starts the worker too |
 | `npm test` | db + worker + web unit tests |
 

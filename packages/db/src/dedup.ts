@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { getCountryCallingCode, isSupportedCountry, parsePhoneNumberFromString } from "libphonenumber-js";
 
 /**
  * Pure, browser-free dedup helpers.
@@ -22,11 +23,17 @@ export interface DedupInput {
   website?: string | null;
   source: string;
   externalId?: string | null;
+  /** ISO alpha-2 of the run, which is what a number written without its `+` is read in. */
+  country?: string | null;
+  /** Further numbers the same listing published besides `phone`. */
+  otherPhones?: string[];
 }
 
 export interface DedupFields {
   nameKey: string;
   phoneE164: string | null;
+  /** Every number the listing published, `phoneE164` first: a match on any is a match. */
+  phones: string[];
   postalCode: string | null;
   cityKey: string | null;
   websiteHost: string | null;
@@ -120,13 +127,25 @@ export function nameKey(raw: string): string {
 
 /**
  * North-American numbers get strict E.164 so "(512) 555-0123", "1-512-555-0123"
- * and "+15125550123" collapse to one key. Anything we cannot classify confidently
- * returns null and falls through to the address/host tiers.
+ * and "+15125550123" collapse to one key. A `country` outside North America reads local
+ * formats too, so "020 7183 8750" in a GB run is "+442071838750". Anything we cannot
+ * classify confidently returns null and falls through to the address/host tiers.
  */
-export function phoneE164(raw: string | null | undefined): string | null {
+export function phoneE164(raw: string | null | undefined, country?: string | null): string | null {
   if (!raw) return null;
   const withoutExt = raw.replace(/\s*(?:x|ext\.?|extension)\s*\d+\s*$/i, "");
   const hadPlus = withoutExt.trim().startsWith("+");
+
+  const code = country?.trim().toUpperCase();
+  const region = code && isSupportedCountry(code) ? code : undefined;
+  const abroad = region !== undefined && getCountryCallingCode(region) !== "1";
+  if (hadPlus || abroad) {
+    const parsed = parsePhoneNumberFromString(withoutExt, abroad ? region : undefined);
+    if (parsed?.isValid()) return parsed.number;
+    // Ten bare digits are not a US number just because they fit one, when the run is not there.
+    if (!hadPlus) return null;
+  }
+
   let digits = withoutExt.replace(/\D/g, "");
   if (!digits) return null;
 
@@ -138,6 +157,20 @@ export function phoneE164(raw: string | null | undefined): string | null {
   if (digits.startsWith("1")) return null;
   if (hadPlus && digits.length >= 8 && digits.length <= 15) return `+${digits}`;
   return null;
+}
+
+/**
+ * Every distinct number in one phone field. Listings write "512-555-0123; 512-555-0199"
+ * or "... / ...", so the field is read whole first (a German number carries a slash of
+ * its own) and only split when it is too long to be one number.
+ */
+export function phonesE164(raw: string | null | undefined, country?: string | null): string[] {
+  if (!raw) return [];
+  const fits = raw.replace(/\D/g, "").length <= 15;
+  const whole = fits ? phoneE164(raw, country) : null;
+  if (whole) return [whole];
+  const parts = raw.split(/[;,|/\n]|\s(?:or|and|&)\s/i).map((part) => phoneE164(part, country));
+  return [...new Set(parts.filter((part): part is string => part !== null))];
 }
 
 /** US ZIP-5 only; other countries keep the alphanumeric code verbatim. */
@@ -254,7 +287,10 @@ export function isGenericName(key: string): boolean {
  */
 export function dedupKeyFor(input: DedupInput): DedupFields {
   const nk = nameKey(input.name);
-  const phone = phoneE164(input.phone);
+  const phones = [
+    ...new Set([input.phone, ...(input.otherPhones ?? [])].flatMap((raw) => phonesE164(raw, input.country))),
+  ];
+  const phone = phones[0] ?? null;
   const zip = zip5(input.postalCode);
   const city = cityKey(input.city, input.region);
   const host = websiteHost(input.website);
@@ -282,6 +318,7 @@ export function dedupKeyFor(input: DedupInput): DedupFields {
   return {
     nameKey: nk,
     phoneE164: phone,
+    phones,
     postalCode: zip,
     cityKey: city,
     websiteHost: host,

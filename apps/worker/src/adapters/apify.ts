@@ -204,36 +204,25 @@ export function stripReviews(item: ApifyItem): ApifyItem {
 /**
  * Phones arrive in more shapes than any one Actor documents: a plain string, a real
  * array, a JSON array string, or — what HotFrog actually writes — a Python repr
- * `"['+12014510049']"`. The first usable number wins.
+ * `"['+12014510049']"`. Every number is kept, in the order it was published.
  */
-function phoneValue(value: unknown): string | null {
-  if (Array.isArray(value)) {
-    for (const entry of value) {
-      const found = phoneValue(entry);
-      if (found) return found;
-    }
-    return null;
-  }
+function phoneValues(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(phoneValues);
   const text = str(value);
-  if (!text) return null;
+  if (!text) return [];
   if (/^\[.*\]$/.test(text)) {
     const inner = text.slice(1, -1).trim();
-    if (!inner) return null;
+    if (!inner) return [];
     const parsed = tryJson(`[${inner}]`);
-    if (Array.isArray(parsed)) return phoneValue(parsed);
-    const quoted = inner.match(/['"]([^'"]*)['"]/);
-    return quoted ? str(quoted[1]) : null;
+    if (Array.isArray(parsed)) return phoneValues(parsed);
+    return [...inner.matchAll(/['"]([^'"]*)['"]/g)].flatMap((quoted) => str(quoted[1]) ?? []);
   }
-  return text;
+  return [text];
 }
 
-/** `firstStr`, but through `phoneValue`: a phone is never just one string shape. */
-function firstPhone(item: ApifyItem, ...keys: string[]): string | null {
-  for (const key of keys) {
-    const found = phoneValue(item[key]);
-    if (found) return found;
-  }
-  return null;
+/** The first is the lead's phone; the rest only help recognise the same business elsewhere. */
+function allPhones(item: ApifyItem, ...keys: string[]): string[] {
+  return [...new Set(keys.flatMap((key) => phoneValues(item[key])))];
 }
 
 /** Yelp publishes an id, HotFrog does not; the listing url is the next best thing. */
@@ -248,7 +237,7 @@ export function itemToLead(source: PaidSource, item: ApifyItem): RawLead | null 
   const name = firstStr(item, "title", "name", "business_name", "company");
   if (!name) return null;
 
-  const phone = firstPhone(item, "phone", "phoneNumber", "phone1", "telephone");
+  const [phone = null, ...otherPhones] = allPhones(item, "phone", "phoneNumber", "phone1", "telephone");
   const emails = emailsFrom(
     source === "hotfrog"
       ? firstStr(item, "email", "emails") ?? undefined
@@ -259,6 +248,7 @@ export function itemToLead(source: PaidSource, item: ApifyItem): RawLead | null 
     externalId: externalIdOf(source, item, name, phone),
     name,
     phone,
+    ...(otherPhones.length ? { otherPhones } : {}),
     website: firstStr(item, "website", "url_website", "webSite"),
     profileUrl: firstStr(item, "url", "profile_url", "link"),
     address: firstStr(item, "streetAddress", "fullAddress", "address", "street", "address1"),
