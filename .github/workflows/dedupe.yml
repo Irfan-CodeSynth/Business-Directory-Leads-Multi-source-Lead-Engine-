@@ -1,0 +1,36 @@
+# Merges saved leads that share a phone number (see "Cleaning up duplicates" in README.md).
+# Manual only. Without `apply` it counts them and changes nothing. The output holds counts
+# and never lead details, because a public repository's logs are public.
+name: dedupe-leads
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Merge and delete the duplicates (otherwise only count them)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Shares the worker's group so a lead run and the cleanup never overlap.
+concurrency:
+  group: lead-worker
+  cancel-in-progress: false
+
+jobs:
+  dedupe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      POOL_MAX: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run leads:dedupe -- --hosted ${{ inputs.apply && '--apply' || '' }}

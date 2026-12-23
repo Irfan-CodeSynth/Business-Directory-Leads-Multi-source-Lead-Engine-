@@ -9,6 +9,8 @@ import {
   phonesE164,
   type Db,
   type Lead,
+  type LeadContact,
+  type LeadSourceRow,
 } from "@dleads/db";
 import { fillBlanks, identityOf, upsertContacts, type Store } from "./ingest.js";
 import { countryOf } from "./job.js";
@@ -74,11 +76,37 @@ export async function planDedupe(db: Store): Promise<DedupePlan> {
   return { groups, renumber };
 }
 
+/** One deleted lead with everything that hung off it, enough to put it back by hand. */
+export interface RemovedLead {
+  keptLeadId: number;
+  lead: Lead;
+  contacts: LeadContact | null;
+  sources: LeadSourceRow[];
+}
+
+export type Backup = (removed: RemovedLead[], tx: Store) => void | Promise<void>;
+
+/**
+ * Keeps the copy in the database itself, for a run on a hosted machine whose disk is
+ * thrown away. Same transaction as the delete, so there is never one without the other.
+ */
+export const backupToTable: Backup = async (removed, tx) => {
+  await tx.execute(sql`create table if not exists removed_leads (
+    lead_id integer not null, kept_lead_id integer not null, data jsonb not null,
+    removed_at timestamptz not null default now()
+  )`);
+  for (const row of removed) {
+    await tx.execute(
+      sql`insert into removed_leads (lead_id, kept_lead_id, data) values (${row.lead.id}, ${row.keptLeadId}, ${JSON.stringify(row)}::jsonb)`,
+    );
+  }
+};
+
 /**
  * Plans again inside the transaction, so what is deleted is what the database holds
  * now. `backup` sees every lead before it goes, and throwing there cancels everything.
  */
-export async function applyDedupe(db: Db, backup: (removed: unknown[]) => void): Promise<DedupePlan> {
+export async function applyDedupe(db: Db, backup: Backup): Promise<DedupePlan> {
   return db.transaction(async (tx) => {
     const active = await tx
       .select({ id: jobs.id })
@@ -91,7 +119,7 @@ export async function applyDedupe(db: Db, backup: (removed: unknown[]) => void):
     if (ids.length) {
       const contacts = await tx.select().from(leadContacts).where(inArray(leadContacts.leadId, ids));
       const links = await tx.select().from(leadSources).where(inArray(leadSources.leadId, ids));
-      backup(
+      await backup(
         plan.groups.flatMap((group) =>
           group.remove.map((lead) => ({
             keptLeadId: group.keep.id,
@@ -100,6 +128,7 @@ export async function applyDedupe(db: Db, backup: (removed: unknown[]) => void):
             sources: links.filter((row) => row.leadId === lead.id),
           })),
         ),
+        tx,
       );
     }
 

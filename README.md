@@ -64,6 +64,10 @@ lead and deletes the rest, after saving a copy of every deleted lead under `data
 worked on (a status other than new, or notes) is the one kept; if two in a set were worked on, both
 stay and are listed for you to decide. It refuses to run while a job is queued or running.
 
+Without a local setup, run the **dedupe-leads** workflow from the GitHub Actions tab (tick `apply` to
+make the change). It prints counts only, because a public repository's logs are public, and keeps the
+deleted leads in the `removed_leads` table of your database instead of a file.
+
 ### How many leads a run brings
 
 A run carries two numbers, and they answer different questions:

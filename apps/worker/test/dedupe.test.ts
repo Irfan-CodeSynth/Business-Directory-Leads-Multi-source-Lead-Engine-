@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { jobs, knownBusinesses, leadContacts, leads, leadSources, type Db, type Source } from "@dleads/db";
-import { applyDedupe, planDedupe } from "../src/dedupe.js";
+import { applyDedupe, backupToTable, planDedupe } from "../src/dedupe.js";
 import { ingestLead, upsertContacts } from "../src/ingest.js";
 import { startTestDb, truncateAll, type TestDb } from "./pglite.js";
 
@@ -60,7 +60,7 @@ describe("dedupe cleanup", () => {
     await upsertContacts(db, yelp.id, ["a@acme.com"], { facebook: "https://facebook.com/a" }, "profile");
 
     const saved: unknown[] = [];
-    await applyDedupe(db, (removed) => saved.push(...removed));
+    await applyDedupe(db, (removed) => void saved.push(...removed));
 
     expect((await all()).map((l) => l.id)).toEqual([osm.id, other.id]);
     expect((await all())[0]?.website).toBe("https://acme.com");
@@ -88,6 +88,15 @@ describe("dedupe cleanup", () => {
       { id: called.id, status: "contacted" },
       { id: noted.id, notes: "call back in March" },
     ]);
+  });
+
+  it("can keep the copy in the database", async () => {
+    const job = await newJob();
+    const osm = await oldLead(job, "osm", "o1");
+    const yelp = await oldLead(job, "yelp", "y1");
+    await applyDedupe(db, backupToTable);
+    const kept = await db.execute(sql`select lead_id, kept_lead_id, data->'lead'->>'name' as name from removed_leads`);
+    expect([...kept]).toEqual([{ lead_id: yelp.id, kept_lead_id: osm.id, name: yelp.name }]);
   });
 
   it("reads older local-format numbers in their run's country", async () => {
