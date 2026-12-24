@@ -1,5 +1,5 @@
-import { and, eq, gte, inArray, sql } from "drizzle-orm";
-import { jobSourceStats, jobs, paidSources, type Db, type PaidSource, type Source } from "@dleads/db";
+import { eq, sql } from "drizzle-orm";
+import { billedSince, jobSourceStats, jobs, paidSources, type Db, type PaidSource, type Source } from "@dleads/db";
 import { makeSpend, type ResultSpend } from "./adapters/types.js";
 
 /**
@@ -33,13 +33,13 @@ export function monthlyResultCap(): number {
   return Number.isFinite(value) && value > 0 ? value : DEFAULT_MONTHLY_RESULT_CAP;
 }
 
-/** Results the paid sources returned for jobs created since the month began. */
+/** Results the paid sources and the contact lookup returned since the month began. */
 export async function resultsPulledSince(db: Db, since: Date): Promise<number> {
   const [row] = await db
     .select({ total: sql<number>`coalesce(sum(${jobSourceStats.resultsPulled}), 0)::int` })
     .from(jobSourceStats)
     .innerJoin(jobs, eq(jobs.id, jobSourceStats.jobId))
-    .where(and(gte(jobs.createdAt, since), inArray(jobSourceStats.source, [...paidSources])));
+    .where(billedSince(since));
   return row?.total ?? 0;
 }
 

@@ -1,13 +1,14 @@
 import "server-only";
-import { and, asc, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import {
+  billedSince,
   jobs,
   jobSourceStats,
   knownBusinesses,
   leadContacts,
   leads,
   leadSources,
-  paidSources,
+  needsLookup,
   workerStatus,
 } from "@dleads/db";
 import { getDb } from "./db";
@@ -97,6 +98,12 @@ export async function getJobDetail(jobId: number): Promise<JobSummary | null> {
   return detail ?? null;
 }
 
+/** How many of a job's leads the paid contact lookup would search. */
+export async function countLookupCandidates(jobId: number): Promise<number> {
+  const [row] = await getDb().select({ n: sql<number>`count(*)::int` }).from(leads).where(needsLookup(jobId));
+  return row?.n ?? 0;
+}
+
 /** Every (job, source) pair is listed here, so an interrupted run resumes one query. */
 export async function getWorkerStatus(): Promise<WorkerStatus> {
   const db = getDb();
@@ -135,7 +142,7 @@ async function resultsPulledThisMonth(db: ReturnType<typeof getDb>): Promise<num
     .select({ total: sql<number>`coalesce(sum(${jobSourceStats.resultsPulled}), 0)::int` })
     .from(jobSourceStats)
     .innerJoin(jobs, eq(jobs.id, jobSourceStats.jobId))
-    .where(and(gte(jobs.createdAt, monthStart()), inArray(jobSourceStats.source, [...paidSources])));
+    .where(billedSince(monthStart()));
   return row?.total ?? 0;
 }
 

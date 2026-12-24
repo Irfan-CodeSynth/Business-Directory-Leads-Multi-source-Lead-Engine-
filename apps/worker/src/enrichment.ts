@@ -229,7 +229,7 @@ async function dropJunkEmails(db: Db, leadId: number): Promise<void> {
 }
 
 /** One number stays on one lead: a number another lead already has is not copied here. */
-async function fillPhone(db: Db, leadId: number, phone: string, country?: string | null): Promise<void> {
+export async function fillPhone(db: Db, leadId: number, phone: string, country?: string | null): Promise<void> {
   const numbers = phonesE164(phone, country);
   if (numbers.length) {
     const [owner] = await db

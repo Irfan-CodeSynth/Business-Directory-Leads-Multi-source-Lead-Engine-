@@ -1,4 +1,4 @@
-import type { SearchSpec, Source } from "@dleads/db";
+import type { SearchSpec, Source, StatSource } from "@dleads/db";
 
 /**
  * One business exactly as a source published it, before the dedup tiers run.
@@ -110,12 +110,12 @@ export interface SearchOutcome {
  * "Re-run blocked sources" picks it up later.
  */
 export class BlockedError extends Error {
-  readonly source: Source;
+  readonly source: StatSource;
   /** The HTTP status that refused us, when a status did. A directory can also just stop
    *  serving the page, which is a block with no code to show for it. */
   readonly status?: number;
 
-  constructor(source: Source, message: string, status?: number) {
+  constructor(source: StatSource, message: string, status?: number) {
     super(message);
     this.name = "BlockedError";
     this.source = source;

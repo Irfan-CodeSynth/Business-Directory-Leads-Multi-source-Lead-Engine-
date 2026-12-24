@@ -154,6 +154,10 @@ The buttons on a job page (`POST /api/jobs/:id/rerun`) re-queue the job; which s
 
 - **Re-check websites** searches no source, so it costs nothing: it reads the leads' own websites again
   for phones, emails and social links.
+- **Find missing contacts** is **paid**: it searches Google Maps through Apify
+  (`compass/google-maps-extractor`, about $5 per 1,000 leads on the free plan) for the leads that have
+  no phone and no website. A result is used only when its name and place both match, each lead is
+  searched once, and the results count toward `APIFY_MONTHLY_RESULT_CAP`.
 - **Re-run blocked sources** queue only the sources whose `job_source_stats.status` is `blocked` or
   `error`. Sources that already finished are left completely alone — the worker skips them rather than
   re-querying a service that just throttled us, which would spend the courtesy budget we are waiting out.

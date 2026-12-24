@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Globe, RefreshCw, ShieldAlert } from "lucide-react";
+import { Globe, PhoneCall, RefreshCw, ShieldAlert } from "lucide-react";
 import type { JobSummary, SourceStat } from "@/lib/types";
 import { SOURCE_LABELS, blockedHint, estimateCost, isPaidSource, sourceBadge, usd } from "@/lib/sourceMeta";
 
@@ -22,15 +22,17 @@ function Stat({ label, value }: { label: string; value: number }) {
   );
 }
 
-export default function SourceBreakdown({ job }: { job: JobSummary }) {
+export default function SourceBreakdown({ job, lookupCount = 0 }: { job: JobSummary; lookupCount?: number }) {
   const [busy, setBusy] = useState(false);
+  // The one button that spends money asks twice.
+  const [confirmLookup, setConfirmLookup] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   const blocked = job.sourceStats.filter(
-    (s) => s.status === "blocked" || s.status === "error" || s.status === "cancelled",
+    (s) => s.source !== "gmaps" && (s.status === "blocked" || s.status === "error" || s.status === "cancelled"),
   );
 
-  async function rerun(mode: "all" | "blocked" | "websites") {
+  async function rerun(mode: "all" | "blocked" | "websites" | "lookup") {
     setBusy(true);
     setMessage(null);
     try {
@@ -79,7 +81,7 @@ export default function SourceBreakdown({ job }: { job: JobSummary }) {
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
               <Stat label="New" value={stat.found} />
               <Stat label="Known" value={stat.skipped} />
-              <Stat label="Merged" value={stat.merged} />
+              <Stat label={stat.source === "gmaps" ? "Leads filled" : "Merged"} value={stat.merged} />
               {/* A paid source is metered in results, not in requests — the invoice follows the listings. */}
               {isPaidSource(stat.source) ? (
                 <Stat label="Results" value={stat.resultsPulled} />
@@ -131,6 +133,24 @@ export default function SourceBreakdown({ job }: { job: JobSummary }) {
           <Globe className="h-3.5 w-3.5" />
           Re-check websites (free)
         </button>
+        {lookupCount > 0 && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              if (!confirmLookup) return setConfirmLookup(true);
+              setConfirmLookup(false);
+              void rerun("lookup");
+            }}
+            title="Searches Google Maps, through Apify, for each lead that has no phone and no website."
+            className="inline-flex items-center gap-2 rounded-xl border border-line bg-warn-bg px-3.5 py-2 text-xs font-semibold text-warn-fg transition hover:border-accent active:scale-95 disabled:opacity-50"
+          >
+            <PhoneCall className="h-3.5 w-3.5" />
+            {confirmLookup
+              ? `Click again to spend about ${usd(estimateCost("gmaps", lookupCount))}`
+              : `Find missing contacts (${lookupCount} leads, about ${usd(estimateCost("gmaps", lookupCount))})`}
+          </button>
+        )}
         <button
           type="button"
           disabled={busy}

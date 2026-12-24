@@ -4,6 +4,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   csv: "CSV import",
   yelp: "Yelp",
   hotfrog: "HotFrog",
+  gmaps: "Google Maps lookup",
 };
 
 const SOURCE_TONES: Record<string, string> = {
@@ -18,6 +19,8 @@ const SOURCE_TONES: Record<string, string> = {
  */
 const PRICE_PER_1000: Record<string, number> = {
   yelp: 2.75,
+  // The free plan's rate; Starter pays $4 and larger plans less.
+  gmaps: 5,
 };
 
 /**

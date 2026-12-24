@@ -38,8 +38,19 @@ export function bySourcePriority(a: Source, b: Source): number {
 export const paidSources = ["yelp", "hotfrog"] as const;
 export type PaidSource = (typeof paidSources)[number];
 
+/**
+ * The paid contact lookup: it searches Google Maps for leads that have no phone and no
+ * website. It never collects leads, so it is not a source a run can pick, but it bills per
+ * result and reports its outcome like one.
+ */
+export const LOOKUP_SOURCE = "gmaps";
+export const statSources = [...sources, LOOKUP_SOURCE] as const;
+export type StatSource = (typeof statSources)[number];
+/** Everything the monthly result cap counts. */
+export const billedSources = [...paidSources, LOOKUP_SOURCE] as const;
+
 export const jobStatus = ["pending", "running", "done", "error", "cancelled"] as const;
-export const jobPhase = ["collecting", "enriching"] as const;
+export const jobPhase = ["collecting", "lookup", "enriching"] as const;
 /** `blocked` is a normal outcome for a rate-limited source and never fails the job. */
 export const sourceStatus = ["pending", "running", "done", "blocked", "error", "cancelled"] as const;
 export const leadStatus = ["new", "contacted", "replied", "won", "lost"] as const;
@@ -104,7 +115,7 @@ export const jobSourceStats = pgTable(
   {
     id: serial("id").primaryKey(),
     jobId: integer("job_id").notNull().references(() => jobs.id, { onDelete: "cascade" }),
-    source: text("source", { enum: sources }).notNull(),
+    source: text("source", { enum: statSources }).notNull(),
     status: text("status", { enum: sourceStatus }).notNull().default("pending"),
     found: integer("found").notNull().default(0),
     skipped: integer("skipped").notNull().default(0),
