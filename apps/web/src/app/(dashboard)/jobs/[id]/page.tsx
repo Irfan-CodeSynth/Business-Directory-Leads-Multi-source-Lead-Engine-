@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { getJobDetail, getLeadsForJob } from "@/lib/queries";
+import { countLookupCandidates, getJobDetail, getLeadsForJob } from "@/lib/queries";
 import { currentUserId } from "@/lib/auth";
 import { formatDate } from "@/lib/format";
 import { dedupKpi, statusBadge } from "@/lib/jobStatus";
@@ -33,6 +33,7 @@ export default async function JobResultsPage({ params }: { params: { id: string 
   if (!job) notFound();
 
   const leads = await getLeadsForJob(id);
+  const lookupCount = await countLookupCandidates(id);
   const leadsWithEmail = leads.filter((l) => l.emails && l.emails.length > 0).length;
   const leadsWithPhone = leads.filter((l) => Boolean(l.phone)).length;
   const usesOsm = job.sources.includes("osm");
@@ -182,7 +183,7 @@ export default async function JobResultsPage({ params }: { params: { id: string 
             </span>
           )}
         </div>
-        <SourceBreakdown job={job} />
+        <SourceBreakdown job={job} lookupCount={lookupCount} />
       </section>
 
       <LeadsTable leads={leads} jobId={job.id} skipped={job.leadsSkipped} />

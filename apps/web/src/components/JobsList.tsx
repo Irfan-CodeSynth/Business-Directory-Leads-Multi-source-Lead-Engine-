@@ -459,9 +459,10 @@ export default function JobsList({
                           <>
                             {j.sourceStats.some(
                               (s) =>
-                                s.status === "blocked" ||
+                                s.source !== "gmaps" &&
+                                (s.status === "blocked" ||
                                 s.status === "error" ||
-                                s.status === "cancelled",
+                                s.status === "cancelled"),
                             ) && (
                               <button
                                 onClick={() => rerun(j.id, "blocked")}

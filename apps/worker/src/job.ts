@@ -4,12 +4,14 @@ import {
   isSearchSpec,
   jobSourceStats,
   jobs,
+  LOOKUP_SOURCE,
   locationLine,
   sourceStatus,
   type Db,
   type Job,
   type SearchSpec,
   type Source,
+  type StatSource,
 } from "@dleads/db";
 import { createOsmAdapter, osmConfig } from "./adapters/osm.js";
 import { createCsvAdapter, type CsvRow } from "./adapters/csv.js";
@@ -26,6 +28,7 @@ import {
 } from "./adapters/types.js";
 import { ingestLead } from "./ingest.js";
 import { enrichLeads } from "./enrichment.js";
+import { lookupContacts, type LookupDeps } from "./lookup.js";
 import type { EnrichConfig, PageFetcher } from "./enrich.js";
 
 /**
@@ -108,7 +111,7 @@ type StatStatus = (typeof sourceStatus)[number];
 async function declareSourceStat(
   db: Db,
   jobId: number,
-  source: Source,
+  source: StatSource,
   set: Partial<
     Pick<
       typeof jobSourceStats.$inferInsert,
@@ -276,12 +279,53 @@ export interface JobDeps {
   log?: (message: string) => void;
   fetchPage?: PageFetcher;
   enrich?: Partial<EnrichConfig>;
+  /** The contact lookup's network and config, scripted by tests. */
+  lookup?: Pick<LookupDeps, "config" | "fetch" | "sleep">;
   /**
    * Touched at every yield point. A run spends most of its time waiting on other
    * people's servers, and the dashboard's "worker online" banner would otherwise go
    * stale — and claim no worker is running — exactly while one is busy.
    */
   heartbeat?: () => Promise<void>;
+}
+
+/** A lookup that fails is reported on its own row; the job's leads are still worth reading. */
+async function runLookup(
+  db: Db,
+  job: Job,
+  log: (message: string) => void,
+  beat: () => Promise<void>,
+  deps: JobDeps["lookup"] = {},
+): Promise<void> {
+  const spend = await openSpend(db);
+  if (spend.remaining() <= 0) {
+    await declareSourceStat(db, job.id, LOOKUP_SOURCE, { status: "blocked", lastError: CAP_REACHED, finishedAt: new Date() });
+    log(`contact lookup: ${CAP_REACHED}`);
+    return;
+  }
+  await declareSourceStat(db, job.id, LOOKUP_SOURCE, { status: "running", startedAt: new Date(), finishedAt: null, lastError: null });
+  const before = spend.spent();
+  let filled = 0;
+  let failure: { status: StatStatus; lastError: string } | null = null;
+  try {
+    const result = await lookupContacts(db, job, { ...deps, spend, log, beat, country: countryOf(job) });
+    filled = result.filled;
+    log(`contact lookup: ${filled} of ${result.searched} leads now have a phone or website`);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    failure = { status: isBlockedError(err) ? "blocked" : "error", lastError: message.slice(0, 500) };
+    log(`contact lookup: ${failure.status} — ${message}`);
+  }
+  // Whatever happened, the rows Apify returned were billed and count toward the month.
+  await db
+    .update(jobSourceStats)
+    .set({
+      ...(failure ?? { status: "done" as const }),
+      finishedAt: new Date(),
+      merged: sql`${jobSourceStats.merged} + ${filled}`,
+      resultsPulled: sql`${jobSourceStats.resultsPulled} + ${spend.spent() - before}`,
+    })
+    .where(and(eq(jobSourceStats.jobId, job.id), eq(jobSourceStats.source, LOOKUP_SOURCE)));
 }
 
 export async function processJob(db: Db, job: Job, deps: JobDeps = {}): Promise<void> {
@@ -300,7 +344,10 @@ export async function processJob(db: Db, job: Job, deps: JobDeps = {}): Promise<
   // left as it ended, so nothing is searched (or billed) again and only the sites are read.
   const settled = new Set(statRows.filter((s) => s.status !== "pending" && s.status !== "running").map((s) => s.source));
   const recheckOnly = job.sources.length > 0 && job.sources.every((source) => settled.has(source));
-  const toRun = recheckOnly ? [] : job.sources.filter((source) => !finished.has(source)).sort(bySourcePriority);
+  // The dashboard queues a paid contact lookup by leaving the job in this phase, which a
+  // requeue after a crash keeps, so an interrupted lookup is picked up again.
+  const wantsLookup = job.phase === "lookup";
+  const toRun = recheckOnly || wantsLookup ? [] : job.sources.filter((source) => !finished.has(source)).sort(bySourcePriority);
   for (const source of job.sources.filter((s) => finished.has(s))) {
     log(`${source}: already finished, left as it is`);
   }
@@ -320,7 +367,7 @@ export async function processJob(db: Db, job: Job, deps: JobDeps = {}): Promise<
 
   await db
     .update(jobs)
-    .set({ phase: "collecting", phaseTotal: units, phaseDone: 0, errorMsg: null })
+    .set({ phase: wantsLookup ? "lookup" : "collecting", phaseTotal: units, phaseDone: 0, errorMsg: null })
     .where(eq(jobs.id, job.id));
 
   try {
@@ -388,6 +435,8 @@ export async function processJob(db: Db, job: Job, deps: JobDeps = {}): Promise<
         log(`${source}: ${status} — ${message}`);
       }
     }
+
+    if (wantsLookup) await runLookup(db, job, log, beat, deps.lookup);
 
     // Enrichment is a second phase over whatever was collected, so a source that was
     // blocked still gets its leads' websites read, and a re-run only visits new hosts.
