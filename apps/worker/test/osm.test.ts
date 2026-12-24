@@ -295,8 +295,8 @@ describe("elementToLead", () => {
     expect(lead.extra).not.toHaveProperty("lat");
   });
 
-  it("rejects social values that are handles or prose", () => {
-    expect(byName("Sketchy Signs").socials).toEqual({});
+  it("turns a bare handle into its profile url and rejects prose", () => {
+    expect(byName("Sketchy Signs").socials).toEqual({ twitter: "https://x.com/sketchysigns" });
   });
 
   it("strips a mailto: prefix and keeps a phone extension verbatim", () => {
@@ -621,6 +621,28 @@ describe("createOsmAdapter().search", () => {
     const query = decodeURIComponent(calls[1].body!.replace("data=", ""));
     expect(query).toContain("(30.1,-97.99,30.55,-97.55)");
     expect(query).toContain('nwr["craft"="plumber"](30.1,-97.99,30.55,-97.55)');
+  });
+
+  it("spends the cap on businesses that can be contacted before name-only ones", async () => {
+    const tags = (extra: Record<string, string>) => ({ craft: "plumber", ...extra });
+    const body = JSON.stringify({
+      elements: [
+        { type: "node", id: 1, lat: 30.27, lon: -97.7, tags: tags({ name: "Bare Plumbing" }) },
+        { type: "node", id: 2, lat: 30.27, lon: -97.7, tags: tags({ name: "Phone Plumbing", phone: "+1 512 555 0101" }) },
+        {
+          type: "node",
+          id: 3,
+          lat: 30.27,
+          lon: -97.7,
+          tags: tags({ name: "Full Plumbing", phone: "+1 512 555 0102", website: "https://full.example.com" }),
+        },
+      ],
+    });
+    const { adapter, leads, hooks } = makeAdapter(async (url) =>
+      url.includes("nominatim") ? serve(url) : { status: 200, body, retryAfterMs: null },
+    );
+    await adapter.search({ keyword: "plumber", location: "Austin, TX", maxItems: 2 }, hooks);
+    expect(leads.map((l) => l.name)).toEqual(["Full Plumbing", "Phone Plumbing"]);
   });
 
   it("drops a business that tags itself into a neighbouring city", async () => {

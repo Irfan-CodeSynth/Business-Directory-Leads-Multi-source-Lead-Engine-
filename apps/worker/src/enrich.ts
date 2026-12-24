@@ -19,6 +19,8 @@ export interface EnrichConfig {
   delayMaxMs: number;
   /** Hosts one job will visit, so a large run cannot turn into an open-ended crawl. */
   maxHosts: number;
+  /** Different hosts read at the same time; one host is still read a page at a time. */
+  concurrency: number;
   /** How long a cached observation stays trustworthy. */
   cacheDays: number;
   userAgent: string;
@@ -28,13 +30,14 @@ export function enrichConfig(overrides: Partial<EnrichConfig> = {}): EnrichConfi
   const off = /^(false|0|no|off)$/i.test(process.env.ENRICH_ENABLED?.trim() ?? "");
   return {
     maxPages: Number(process.env.ENRICH_MAX_PAGES_PER_HOST ?? 3),
-    maxPageBytes: Number(process.env.ENRICH_MAX_PAGE_BYTES ?? 400_000),
+    maxPageBytes: Number(process.env.ENRICH_MAX_PAGE_BYTES ?? 2_000_000),
     timeoutMs: Number(process.env.ENRICH_TIMEOUT_MS ?? 12_000),
     delayMinMs: Number(process.env.ENRICH_DELAY_MIN_MS ?? 1500),
     delayMaxMs: Number(process.env.ENRICH_DELAY_MAX_MS ?? 3500),
     // Switching enrichment off is a request budget of zero hosts, so the one loop in
     // the pass is the only place that has to know about it.
-    maxHosts: off ? 0 : Number(process.env.ENRICH_MAX_HOSTS ?? 80),
+    maxHosts: off ? 0 : Number(process.env.ENRICH_MAX_HOSTS ?? 300),
+    concurrency: Math.max(1, Number(process.env.ENRICH_CONCURRENCY ?? 5) || 1),
     cacheDays: Number(process.env.ENRICH_CACHE_DAYS ?? 180),
     userAgent: process.env.ENRICH_USER_AGENT?.trim() || "Mozilla/5.0 (compatible; DirectoryLeads/0.1)",
     ...overrides,
@@ -53,19 +56,99 @@ export interface SiteDetails {
   phone: string | null;
 }
 
-const EMAIL_RE = /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g;
+// The bounded, anchored local part keeps a megabyte of inlined data from going quadratic.
+const EMAIL_RE = /(?<![a-zA-Z0-9._%+\-])[a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g;
 const BAD_EMAIL_EXT = /\.(png|jpe?g|gif|svg|webp|avif|css|js|ico|bmp|mp4|webm)$/i;
 // Template placeholders that ship inside page boilerplate.
 const PLACEHOLDER_EMAIL_RE =
   /^(?:user|name|email|yourname|someone|admin|info|webmaster)@(?:domain|example|company|email|site)\.(?:com|org|net)$/i;
 
-/** Emails from `mailto:` links and free text, lowercased, deduped, junk-filtered. */
-export function extractEmails(html: string): string[] {
-  const found = new Set<string>();
-  for (const match of html.matchAll(/mailto:([^"'?>\s]+)/gi)) addEmail(found, safeDecode(match[1] ?? ""));
-  for (const candidate of html.match(EMAIL_RE) ?? []) addEmail(found, candidate);
+/** Error-tracking keys (`<32 hex>@sentry.io`) and template filler, which look like addresses. */
+const TRACKER_EMAIL_RE = /@(?:[a-z0-9-]+\.)*(?:sentry\.io|wixpress\.com)$|^[0-9a-f]{24,}@/i;
+const FILLER_EMAIL_RE = /^(?:filler@godaddy\.com|example@.*|.*@(?:mysite|yoursite|yourdomain|mailservice)\.com)$/i;
 
-  return [...found].filter((e) => !BAD_EMAIL_EXT.test(e) && !PLACEHOLDER_EMAIL_RE.test(e)).slice(0, 10);
+export function isJunkEmail(email: string): boolean {
+  return (
+    BAD_EMAIL_EXT.test(email) ||
+    PLACEHOLDER_EMAIL_RE.test(email) ||
+    TRACKER_EMAIL_RE.test(email) ||
+    FILLER_EMAIL_RE.test(email)
+  );
+}
+
+/** Undoes HTML entities and JSON escapes, so `info&#64;acme.com` and `https:\/\/x.com` read normally. */
+function decodeText(text: string): string {
+  const char = (code: number, raw: string) => (code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : raw);
+  return text
+    .replace(/\\u([0-9a-f]{4})/gi, (raw, hex) => char(parseInt(hex, 16), raw))
+    .replace(/\\\//g, "/")
+    .replace(/&#x([0-9a-f]{1,6});/gi, (raw, hex) => char(parseInt(hex, 16), raw))
+    .replace(/&#(\d{1,7});/g, (raw, dec) => char(Number(dec), raw))
+    .replace(/&commat;/gi, "@")
+    .replace(/&period;/gi, ".")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&");
+}
+
+const CODE_RE = /<(script|style)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi;
+
+/** What a visitor can read or click, apart from the code the page ships with. */
+function splitPage(html: string): { markup: string; code: string } {
+  const code: string[] = [];
+  const markup = html
+    .replace(CODE_RE, (_all, tag: string, body: string) => {
+      if (tag.toLowerCase() === "script") code.push(body);
+      return " ";
+    })
+    .replace(/<!--[\s\S]*?-->/g, " ");
+  return { markup: decodeText(markup), code: decodeText(code.join("\n")) };
+}
+
+/**
+ * Emails from `mailto:` links and free text, lowercased, deduped, junk-filtered. Code
+ * also carries font licences, plugin authors and tracker keys, so an address there only
+ * counts on the site's own domain or in a field named `email`. The site's own domain
+ * comes first, because the first address is the one the dashboard shows.
+ */
+export function extractEmails(html: string, host: string | null = null): string[] {
+  const { markup, code } = splitPage(html);
+  const found = new Set<string>();
+  for (const match of markup.matchAll(/mailto:([^"'?>\s]+)/gi)) addEmail(found, safeDecode(match[1] ?? ""));
+  for (const candidate of markup.match(EMAIL_RE) ?? []) addEmail(found, candidate);
+  for (const match of code.matchAll(/"e-?mail(?:_?address)?"\s*:\s*"([^"\s]+@[^"\s]+)"/gi)) addEmail(found, match[1] ?? "");
+  if (host) for (const candidate of code.match(EMAIL_RE) ?? []) if (onHost(candidate, host)) addEmail(found, candidate);
+
+  return ownDomainFirst([...found].filter((e) => !isJunkEmail(e)), host).slice(0, 10);
+}
+
+function onHost(email: string, host: string): boolean {
+  const domain = email.slice(email.lastIndexOf("@") + 1).toLowerCase();
+  return domain === host || host.endsWith(`.${domain}`) || domain.endsWith(`.${host}`);
+}
+
+function ownDomainFirst(emails: string[], host: string | null): string[] {
+  if (!host) return emails;
+  return [...emails.filter((e) => onHost(e, host)), ...emails.filter((e) => !onHost(e, host))];
+}
+
+/**
+ * The number behind the page's "call us" links. Those are published to be dialled, unlike
+ * digits in free text. A page linking more than three numbers is a list of branches, and
+ * picking one would put the wrong phone on the lead.
+ */
+export function extractTelPhone(html: string): string | null {
+  const counts = new Map<string, { phone: string; uses: number }>();
+  for (const match of splitPage(html).markup.matchAll(/href\s*=\s*["']?\s*tel:([^"'>]+)/gi)) {
+    const phone = safeDecode(match[1] ?? "").replace(/(?:;|,|ext|x).*$/i, "").trim();
+    const digits = phone.replace(/\D/g, "");
+    if (digits.length < 8 || digits.length > 15 || /^(\d)\1+$/.test(digits)) continue;
+    const key = digits.slice(-10);
+    const seen = counts.get(key);
+    if (seen) seen.uses++;
+    else counts.set(key, { phone, uses: 1 });
+  }
+  if (counts.size === 0 || counts.size > 3) return null;
+  return [...counts.values()].reduce((best, next) => (next.uses > best.uses ? next : best)).phone;
 }
 
 function addEmail(set: Set<string>, email: string): void {
@@ -89,7 +172,40 @@ export function hostOf(website: string): string | null {
   }
 }
 
-export function candidateUrls(website: string): string[] {
+/** `www.acme.com`, as map listings often write it, is a url once it has a scheme. */
+function withScheme(website: string): string {
+  const value = website.trim();
+  return !/^[a-z][a-z0-9+.-]*:\/\//i.test(value) && /^[a-z0-9-]+(\.[a-z0-9-]+)+([/:?#]\S*)?$/i.test(value)
+    ? `https://${value}`
+    : value;
+}
+
+const CONTACT_LINK_RE = /contact|get-?in-?touch|reach-?us/i;
+const DETAIL_LINK_RE = /about|location|visit|find-?us|hours|catering|private-?(?:event|dining)|impressum/i;
+
+/** The site's own links to its contact page, then to about/location pages, best first. */
+export function contactLinks(html: string, pageUrl: string): string[] {
+  const host = hostOf(pageUrl);
+  const contact = new Set<string>();
+  const detail = new Set<string>();
+  for (const match of splitPage(html).markup.matchAll(/<a\b[^>]*?href\s*=\s*["']([^"'#]+)[^>]*>([\s\S]{0,300}?)<\/a>/gi)) {
+    let url: URL;
+    try {
+      url = new URL(match[1]!.trim(), pageUrl);
+    } catch {
+      continue;
+    }
+    if (!/^https?:$/.test(url.protocol) || hostOf(url.href) !== host) continue;
+    if (/\.(?:pdf|jpe?g|png|webp|gif|zip|docx?)$/i.test(url.pathname)) continue;
+    const label = `${url.pathname} ${match[2]!.replace(/<[^>]*>/g, " ")}`;
+    if (CONTACT_LINK_RE.test(label)) contact.add(url.href);
+    else if (DETAIL_LINK_RE.test(label)) detail.add(url.href);
+  }
+  return [...contact, ...detail];
+}
+
+export function candidateUrls(input: string): string[] {
+  const website = withScheme(input);
   const urls = [website];
   try {
     const u = new URL(website);
@@ -118,37 +234,52 @@ export async function crawlSite(
 ): Promise<FetchedPage[]> {
   const { maxPages, delayMinMs, delayMaxMs } = enrichConfig(config);
   const pages: FetchedPage[] = [];
-  let asked = 0;
+  const guesses = candidateUrls(website);
+  const queue = [...guesses];
+  const asked = new Set<string>();
+  const pageKey = (url: string) => url.replace(/[#?].*$/, "").replace(/\/+$/, "").toLowerCase();
 
-  for (const url of candidateUrls(website)) {
-    if (asked >= maxPages) break;
-    if (asked > 0) await sleep(delayMinMs + Math.random() * Math.max(0, delayMaxMs - delayMinMs));
-    asked++;
+  while (queue.length && asked.size < maxPages) {
+    const url = queue.shift()!;
+    if (asked.has(pageKey(url))) continue;
+    if (asked.size > 0) await sleep(delayMinMs + Math.random() * Math.max(0, delayMaxMs - delayMinMs));
+    const first = asked.size === 0;
+    asked.add(pageKey(url));
     const html = await fetchPage(url);
     if (html) pages.push({ url, html });
+    // The site knows where its contact page is; the guesses are for when it does not say.
+    if (first && html) queue.unshift(...contactLinks(html, url));
+    // A listing's deep link goes stale long before the site does.
+    else if (first && URL.canParse(url)) queue.unshift(new URL(url).origin);
   }
   return pages;
 }
 
 /** Merges everything the crawled pages publish about the business. */
 export function detailsFromPages(pages: FetchedPage[]): SiteDetails {
-  const html = pages.map((p) => p.html).join("\n");
-  const emails = new Set(extractEmails(html));
-  const socials: Partial<Record<SocialNetwork, string>> = { ...extractSocials(html) };
+  const host = pages[0] ? hostOf(pages[0].url) : null;
+  const emails = new Set(pages.flatMap((p) => extractEmails(p.html, host)));
+  // Links a visitor can click outrank urls that only appear in the page's code.
+  const parts = pages.map((p) => splitPage(p.html));
+  const socials: Partial<Record<SocialNetwork, string>> = {
+    ...extractSocials(parts.map((p) => p.code).join("\n")),
+    ...extractSocials(parts.map((p) => p.markup).join("\n")),
+  };
   let phone: string | null = null;
 
   for (const page of pages) {
     const structured = parseLocalBusiness(page.html);
-    for (const email of structured.emails) emails.add(email);
+    for (const email of structured.emails) if (!isJunkEmail(email)) emails.add(email);
     for (const network of socialNetworks) {
       if (structured.socials[network] && !socials[network]) socials[network] = structured.socials[network];
     }
-    // Only the number the site itself published in its markup. A free-text phone
-    // regex over arbitrary HTML turns order numbers and dates into "contact details".
+    // Only a number the site itself published as one. A free-text phone regex over
+    // arbitrary HTML turns order numbers and dates into "contact details".
     phone ??= structured.phone;
   }
+  for (const page of pages) phone ??= extractTelPhone(page.html);
 
-  return { emails: [...emails], socials, phone };
+  return { emails: ownDomainFirst([...emails], host).slice(0, 10), socials, phone };
 }
 
 export interface FetchPageDeps {

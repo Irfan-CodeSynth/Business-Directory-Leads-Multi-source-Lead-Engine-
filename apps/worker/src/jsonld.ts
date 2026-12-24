@@ -29,7 +29,31 @@ const BUSINESS_TYPES = new Set([
   "medicalclinic",
   "webpage",
   "website",
+  // A page names its most specific type and nothing more: a restaurant's markup says
+  // "Restaurant", never "LocalBusiness", so the LocalBusiness subtypes have to be listed.
+  ...`restaurant barorpub bakery cafeorcoffeeshop fastfoodrestaurant icecreamshop brewery winery distillery
+  professionalservice homeandconstructionbusiness electrician generalcontractor hvacbusiness housepainter
+  locksmith movingcompany plumber roofingcontractor
+  medicalbusiness medicalorganization dentist optician pharmacy hospital diagnosticlab veterinarycare
+  physiotherapy physiciansoffice communityhealth dermatology
+  healthandbeautybusiness beautysalon dayspa hairsalon healthclub nailsalon tattooparlor
+  sportsactivitylocation exercisegym golfcourse sportsclub bowlingalley stadiumorarena
+  automotivebusiness autobodyshop autodealer autopartsstore autorental autorepair autowash gasstation
+  motorcycledealer motorcyclerepair
+  legalservice attorney notary financialservice accountingservice bankorcreditunion insuranceagency
+  realestateagent travelagency employmentagency
+  lodgingbusiness hotel motel resort hostel bedandbreakfast campground
+  entertainmentbusiness nightclub comedyclub artgallery casino movietheater amusementpark eventvenue
+  bookstore clothingstore computerstore conveniencestore departmentstore electronicsstore florist
+  furniturestore gardenstore grocerystore hardwarestore hobbyshop homegoodsstore jewelrystore liquorstore
+  mensclothingstore mobilephonestore musicstore officeequipmentstore outletstore pawnshop petstore
+  shoestore shoppingcenter sportinggoodsstore tireshop toystore wholesalestore
+  animalshelter childcare drycleaningorlaundry selfstorage educationalorganization school preschool
+  library localgovernment emergencyservice internetcafe recyclingcenter`.split(/\s+/),
 ]);
+
+/** `Restaurant`, `schema:Restaurant` and `https://schema.org/Restaurant` are one type. */
+const typeName = (type: unknown) => String(type).toLowerCase().replace(/^.*[/#:]/, "");
 
 const JSONLD_RE = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
 
@@ -47,7 +71,7 @@ export function parseLocalBusiness(html: string): StructuredDetails {
       const types = node["@type"];
       const isBusiness =
         typeof types === "string" || Array.isArray(types)
-          ? asArray(types).some((t) => BUSINESS_TYPES.has(String(t).toLowerCase()))
+          ? asArray(types).some((t) => BUSINESS_TYPES.has(typeName(t)))
           : false;
       if (!isBusiness) continue;
 
@@ -95,7 +119,7 @@ function * nodes(data: unknown): Generator<Record<string, unknown>> {
   }
   if (!data || typeof data !== "object") return;
   const node = data as Record<string, unknown>;
-  for (const key of ["@graph", "@list"]) {
+  for (const key of ["@graph", "@list", "mainEntity"]) {
     if (node[key] != null) yield * nodes(node[key]);
   }
   if (node["@type"] != null || node["@graph"] == null) yield node;

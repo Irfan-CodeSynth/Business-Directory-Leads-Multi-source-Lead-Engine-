@@ -90,6 +90,70 @@ describe("junk filtering (learned from live scrape)", () => {
   });
 });
 
+describe("what real restaurant sites publish", () => {
+  const page = (html: string, url = "https://joes.com") => detailsFromPages([{ url, html }]);
+
+  it("reads schema.org subtypes, which never say LocalBusiness", () => {
+    for (const type of ["Restaurant", "BarOrPub", "https://schema.org/CafeOrCoffeeShop", "Dentist"]) {
+      const html = `<script type="application/ld+json">${JSON.stringify({ "@type": type, telephone: "+12145550142" })}</script>`;
+      expect(page(html).phone).toBe("+12145550142");
+    }
+  });
+
+  it("takes the number from a call link, unless the page lists many branches", () => {
+    expect(page('<a href="tel:+1-214-555-0142">Call</a>').phone).toBe("+1-214-555-0142");
+    const branches = [1, 2, 3, 4].map((n) => `<a href="tel:214555010${n}">Branch</a>`).join("");
+    expect(page(branches).phone).toBeNull();
+  });
+
+  it("ignores tracker keys and addresses buried in code, comments and styles", () => {
+    const out = page(`
+      <style>/* Font by designer@gmail.com */</style>
+      <script>dsn="https://e081c35a018348d18e0a1b2c3d4e5f60@sentry.wixpress.com/1"; author="dev@plugin.io"</script>
+      <!-- spam@gmail.com -->`);
+    expect(out.emails).toEqual([]);
+  });
+
+  it("keeps an address in code when it is the site's own or a field named email", () => {
+    expect(page(String.raw`<script>{"a":"\u003einfo@joes.com\u003c","email":"joesdallas@gmail.com"}</script>`).emails).toEqual([
+      "info@joes.com",
+      "joesdallas@gmail.com",
+    ]);
+  });
+
+  it("decodes entity-written addresses and puts the site's own domain first", () => {
+    expect(page("<p>agency@gmail.com</p><p>info&#64;joes&#46;com</p>").emails).toEqual(["info@joes.com", "agency@gmail.com"]);
+  });
+
+  it("finds escaped, protocol-relative and id-only social links, not the site builder's own", () => {
+    const out = page(String.raw`
+      <a href="//www.instagram.com/joesdallas/">ig</a>
+      <a href="https://www.facebook.com/wix">Wix</a>
+      <a href="https://www.facebook.com/profile.php?id=1000123&amp;ref=x">fb</a>
+      <script>{"link":"https:\/\/x.com\/joesdallas"}</script>`);
+    expect(out.socials).toEqual({
+      instagram: "https://www.instagram.com/joesdallas",
+      facebook: "https://www.facebook.com/profile.php?id=1000123",
+      twitter: "https://x.com/joesdallas",
+    });
+  });
+
+  it("follows the site's own contact link before guessing", async () => {
+    const { fetchPage, asked } = fakeSite({
+      "https://joes.com": '<a href="/menu">Menu</a><a href="/our-story">About us</a><a href="/say-hello">Contact</a>',
+    });
+    await crawlSite("https://joes.com", fetchPage, { maxPages: 3, delayMinMs: 0, delayMaxMs: 0 });
+    expect(asked).toEqual(["https://joes.com", "https://joes.com/say-hello", "https://joes.com/our-story"]);
+  });
+
+  it("reads a website written without a scheme, and the homepage when a deep link is dead", async () => {
+    const { fetchPage, asked } = fakeSite({ "https://www.joes.com": "<p>hi@joes.com</p>" });
+    const pages = await crawlSite("www.joes.com/dallas", fetchPage, { maxPages: 2, delayMinMs: 0, delayMaxMs: 0 });
+    expect(asked).toEqual(["https://www.joes.com/dallas", "https://www.joes.com"]);
+    expect(pages).toHaveLength(1);
+  });
+});
+
 describe("candidateUrls", () => {
   it("builds origin-level contact/about guesses", () => {
     const urls = candidateUrls("https://acme.com/services/plumbing?utm=x");

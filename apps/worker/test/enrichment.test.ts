@@ -153,8 +153,54 @@ describe("enrichLeads host cache", () => {
 
     expect(asked).toEqual([]);
     expect(stats.hostsCrawled).toBe(0);
-    expect((await contactsOf(lead.id))).toBeNull();
+    // Not a site to crawl, but it is the business's profile and is kept as one.
+    expect((await contactsOf(lead.id))?.facebook).toBe("https://www.facebook.com/acmeplumbing");
     expect(await observations()).toHaveLength(0);
+  });
+
+  it("reads several domains at once, still within the domain budget", async () => {
+    const job = await newJob();
+    for (const n of ["a", "b", "c", "d"]) {
+      await newLead(job.id, { externalId: n, dedupKey: `n:osm:${n}`, website: `https://${n}.com` });
+    }
+    let open = 0;
+    let most = 0;
+    const fetchPage: PageFetcher = async () => {
+      most = Math.max(most, ++open);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      open--;
+      return "<p>hi</p>";
+    };
+    const stats = await enrichLeads(db, job.id, { fetchPage, config: { ...fast, concurrency: 2, maxHosts: 3 } });
+    expect(most).toBe(2);
+    expect(stats).toMatchObject({ hostsCrawled: 3, leadsEnriched: 3 });
+  });
+
+  it("replaces a tracker key an earlier crawl stored as the lead's email", async () => {
+    const job = await newJob();
+    const found = await newLead(job.id, { externalId: "a", dedupKey: "n:osm:a", website: "https://one.com" });
+    const none = await newLead(job.id, { externalId: "b", dedupKey: "n:osm:b", website: "https://two.com" });
+    const key = "e081c35a018348d18e0a1b2c3d4e5f60@sentry.wixpress.com";
+    await db.insert(leadContacts).values([found, none].map((l) => ({ leadId: l.id, emails: [key], emailSource: "website" as const })));
+    const { fetchPage } = site({ "https://one.com": "<p>hi@one.com</p>", "https://two.com": `<script>dsn="${key}"</script>` });
+
+    await enrichLeads(db, job.id, { fetchPage, config: fast });
+
+    expect((await contactsOf(found.id))?.emails).toEqual(["hi@one.com"]);
+    expect((await contactsOf(none.id))?.emails).toBeNull();
+  });
+
+  it("reads a site again when its cached details predate the current extractor", async () => {
+    const job = await newJob();
+    await newLead(job.id);
+    await db.insert(websiteObservations).values({
+      host: "acmeplumbing.com",
+      pagesFetched: 3,
+      checkedAt: new Date("2026-12-24T16:40:00Z"),
+    });
+    const { fetchPage } = site({ "https://acmeplumbing.com": "<p>office@acmeplumbing.com</p>" });
+    const stats = await enrichLeads(db, job.id, { fetchPage, config: fast });
+    expect(stats).toMatchObject({ hostsCrawled: 1, hostsReused: 0 });
   });
 
   it("remembers a site that answered nothing, so the next job spends nothing on it", async () => {
@@ -248,7 +294,7 @@ describe("enrichLeads host cache", () => {
     await expect(
       enrichLeads(db, job.id, {
         fetchPage,
-        config: fast,
+        config: { ...fast, concurrency: 1 },
         checkpoint: async () => {
           if (++checkpoints === 1) throw new Error("stop here");
         },
