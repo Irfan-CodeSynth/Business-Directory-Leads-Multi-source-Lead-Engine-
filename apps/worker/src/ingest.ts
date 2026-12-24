@@ -210,17 +210,19 @@ export async function upsertContacts(
     youtube: socials.youtube ?? null,
     tiktok: socials.tiktok ?? null,
   };
-  const hasEmail = sql`${leadContacts.emails} is not null and cardinality(${leadContacts.emails}) > 0`;
+  // Kept unless it came from an earlier crawl and this record brings something newer.
+  const keepEmail = sql`(${leadContacts.emails} is not null and cardinality(${leadContacts.emails}) > 0
+    and (${leadContacts.emailSource} is distinct from 'website' or excluded.emails is null))`;
   await store
     .insert(leadContacts)
     .values(values)
     .onConflictDoUpdate({
       target: leadContacts.leadId,
       set: {
-        // Whichever side published an email first keeps it; the directory's own
-        // address outranks a crawl, so a later crawl must not replace it.
-        emails: sql`case when ${hasEmail} then ${leadContacts.emails} else excluded.emails end`,
-        emailSource: sql`case when ${hasEmail} then ${leadContacts.emailSource} else excluded.email_source end`,
+        // The directory's own address outranks a crawl, so a crawl must not replace it;
+        // a crawled address gives way to a listing's, or to a newer crawl of the site.
+        emails: sql`case when ${keepEmail} then ${leadContacts.emails} else excluded.emails end`,
+        emailSource: sql`case when ${keepEmail} then ${leadContacts.emailSource} else excluded.email_source end`,
         instagram: sql`coalesce(${leadContacts.instagram}, excluded.instagram)`,
         facebook: sql`coalesce(${leadContacts.facebook}, excluded.facebook)`,
         linkedin: sql`coalesce(${leadContacts.linkedin}, excluded.linkedin)`,

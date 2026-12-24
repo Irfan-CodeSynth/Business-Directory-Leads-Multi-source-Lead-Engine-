@@ -150,8 +150,10 @@ shapes are documented, but a live run is what proves this month's version still 
 
 ### Re-running a job
 
-Both buttons on a job page (`POST /api/jobs/:id/rerun`) re-queue the job; which sources run differs:
+The buttons on a job page (`POST /api/jobs/:id/rerun`) re-queue the job; which sources run differs:
 
+- **Re-check websites** searches no source, so it costs nothing: it reads the leads' own websites again
+  for phones, emails and social links.
 - **Re-run blocked sources** queue only the sources whose `job_source_stats.status` is `blocked` or
   `error`. Sources that already finished are left completely alone — the worker skips them rather than
   re-querying a service that just throttled us, which would spend the courtesy budget we are waiting out.
@@ -306,14 +308,14 @@ Measured against `nominatim.openstreetmap.org` and `overpass-api.de` while build
 
 Enrichment visits the business's *own* domain and nothing else, under the same kind of budget:
 
-- `ENRICH_MAX_PAGES_PER_HOST` pages (homepage, `/contact`, `/about`, then the hyphenated
-  spellings), `ENRICH_MAX_PAGE_BYTES` per page, `ENRICH_TIMEOUT_MS` per request, and a randomised
+- `ENRICH_MAX_PAGES_PER_HOST` pages (homepage, then the contact and about pages it
+  links to, or `/contact` and `/about` when it links none), `ENRICH_MAX_PAGE_BYTES` per page, `ENRICH_TIMEOUT_MS` per request, and a randomised
   `ENRICH_DELAY_MIN_MS`–`ENRICH_DELAY_MAX_MS` gap (1.5–3.5 s) between them;
-- `ENRICH_MAX_HOSTS` domains per run (80), so a job with 500 leads cannot become an open-ended crawl.
+- `ENRICH_MAX_HOSTS` domains per run (300), `ENRICH_CONCURRENCY` (5) of them at a time, so a large job stays bounded.
   Leads it did not reach keep `enriched = false` and are picked up by the next run;
 - `website_observations` caches one domain's findings — emails, socials, the phone its own markup
   published — for `ENRICH_CACHE_DAYS` (180). A second job over the same businesses costs **zero**
-  requests, and a site that answered nothing is recorded too, so it is not re-visited either;
+  requests, and a site that answered nothing is recorded too and left alone for a week;
 - a lead whose `website` is actually its Facebook/Yelp/Google page is **not** crawled: that is a
   third-party site's page about the business, not the business's own site;
 - `ENRICH_ENABLED=false` skips the phase entirely (collection still runs).

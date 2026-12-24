@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { and, eq, inArray } from "drizzle-orm";
-import { jobs, jobSourceStats } from "@dleads/db";
+import { and, eq, inArray, isNotNull, notInArray } from "drizzle-orm";
+import { jobs, jobSourceStats, leads } from "@dleads/db";
 import { getDb } from "@/lib/db";
 import { currentUserId } from "@/lib/auth";
 import { dispatchWorker } from "@/lib/dispatchWorker";
@@ -29,10 +29,10 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   const id = Number(params.id);
   if (!Number.isInteger(id)) return NextResponse.json({ error: "Invalid id" }, { status: 400 });
 
-  let mode: "all" | "blocked" = "all";
+  let mode: "all" | "blocked" | "websites" = "all";
   try {
     const body = (await req.json().catch(() => ({}))) as { mode?: unknown };
-    if (body.mode === "blocked") mode = "blocked";
+    if (body.mode === "blocked" || body.mode === "websites") mode = body.mode;
   } catch {
     mode = "all";
   }
@@ -40,6 +40,26 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   const db = getDb();
   const [existing] = await db.select({ id: jobs.id }).from(jobs).where(eq(jobs.id, id)).limit(1);
   if (!existing) return NextResponse.json({ error: "Not found" }, { status: 404 });
+
+  // Reads the leads' own websites again and nothing else. No source goes back to
+  // `pending`, which is how the worker knows not to search (or pay for) one.
+  if (mode === "websites") {
+    // One transaction: a polling worker must not claim the job before its leads are reset.
+    const queued = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(jobs)
+        .set({ errorMsg: null, finishedAt: null, cancelRequested: false, phase: null, status: "pending" })
+        .where(and(eq(jobs.id, id), notInArray(jobs.status, ["pending", "running"])))
+        .returning({ id: jobs.id });
+      if (!row) return false;
+      await tx.update(leads).set({ enriched: false }).where(and(eq(leads.jobId, id), isNotNull(leads.website)));
+      await tx.update(jobSourceStats).set({ enriched: 0 }).where(eq(jobSourceStats.jobId, id));
+      return true;
+    });
+    if (!queued) return NextResponse.json({ error: "This job is already queued or running" }, { status: 409 });
+    await dispatchWorker();
+    return NextResponse.json({ ok: true });
+  }
 
   // Which sources go back to `pending` is the whole difference between the two
   // buttons. A source that already finished is left alone, and the counters are not

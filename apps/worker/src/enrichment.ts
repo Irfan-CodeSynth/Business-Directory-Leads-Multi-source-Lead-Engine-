@@ -9,6 +9,7 @@ import { and, eq, gte, inArray, ne, sql } from "drizzle-orm";
 import {
   jobSourceStats,
   knownBusinesses,
+  leadContacts,
   leads,
   phonesE164,
   websiteObservations,
@@ -23,19 +24,29 @@ import {
   detailsFromPages,
   enrichConfig,
   hostOf,
+  isJunkEmail,
   makeFetchPage,
   type EnrichConfig,
   type PageFetcher,
   type SiteDetails,
 } from "./enrich.js";
 import { upsertContacts } from "./ingest.js";
-import { classifySocial, socialNetworks, type SocialNetwork } from "./socials.js";
+import { classifySocial, normalizeSocialUrl, socialNetworks, type SocialNetwork } from "./socials.js";
 
 /**
  * A directory's page *about* the business is not the business's website: crawling it
  * would visit a site whose terms forbid it instead of the lead's own pages.
  */
 const NOT_A_BUSINESS_SITE = ["yelp.com", "yellowpages.com", "hotfrog.com", "google.com", "maps.google.com"];
+
+/**
+ * Observations older than this were read by an extractor that missed footers, contact
+ * links, restaurant markup and `tel:` numbers, so they are read again instead of reused.
+ * Move it forward whenever the extractor learns something worth a second visit.
+ */
+const EXTRACTOR_REVISED_AT = Date.parse("2026-12-24T19:00:00Z");
+/** A site that answered nothing may only have been down, so it is retried much sooner. */
+const EMPTY_CACHE_DAYS = 7;
 
 export interface EnrichDeps {
   fetchPage?: PageFetcher;
@@ -67,33 +78,53 @@ export async function enrichLeads(db: Db, jobId: number, deps: EnrichDeps = {}):
   const perSource = new Map<Source, number>();
   let done = 0;
 
-  for (const [host, group] of byHost) {
-    if (stats.hostsCrawled >= config.maxHosts) {
-      log(`enrichment stopped at ${config.maxHosts} domains; ${total - done} not visited this run`);
+  // A listing whose "website" is its Facebook or Instagram page has told us that profile.
+  if (config.maxHosts > 0) {
+    for (const lead of rows) {
+      const network = lead.website ? classifySocial(lead.website) : null;
+      if (network) await upsertContacts(db, lead.id, [], { [network]: normalizeSocialUrl(lead.website!) }, "profile");
+    }
+  }
+
+  // Sites are read a few at a time, each one still page by page at its own pace; only the
+  // waiting overlaps. Everything written to the database stays in order.
+  const hosts = [...byHost];
+  while (hosts.length) {
+    const room = config.maxHosts - stats.hostsCrawled;
+    if (room <= 0) {
+      log(`enrichment stopped at ${config.maxHosts} domains; ${hosts.length} not visited this run`);
       break;
     }
-
-    const cached = await freshObservation(db, host, config.cacheDays);
-    let details: SiteDetails;
-    if (cached) {
-      stats.hostsReused++;
-      details = detailsFromObservation(cached);
-    } else {
-      const pages = await crawlSite(group[0]!.website!, fetchPage, config);
-      details = detailsFromPages(pages);
-      await recordObservation(db, host, details, pages.length);
-      stats.hostsCrawled++;
+    const batch: { host: string; group: Lead[]; cached: WebsiteObservation | null }[] = [];
+    for (const [host, group] of hosts.splice(0, Math.min(config.concurrency, room))) {
+      batch.push({ host, group, cached: await freshObservation(db, host, config.cacheDays) });
     }
+    const crawled = await Promise.all(
+      batch.map(({ group, cached }) => (cached ? null : crawlSite(group[0]!.website!, fetchPage, config))),
+    );
 
-    for (const lead of group) {
-      await applyDetails(db, lead, details, deps.country);
-      stats.leadsEnriched++;
-      perSource.set(lead.source, (perSource.get(lead.source) ?? 0) + 1);
+    for (const [i, { host, group, cached }] of batch.entries()) {
+      let details: SiteDetails;
+      if (cached) {
+        stats.hostsReused++;
+        details = detailsFromObservation(cached);
+      } else {
+        const pages = crawled[i] ?? [];
+        details = detailsFromPages(pages);
+        await recordObservation(db, host, details, pages.length);
+        stats.hostsCrawled++;
+      }
+
+      for (const lead of group) {
+        await applyDetails(db, lead, details, deps.country);
+        stats.leadsEnriched++;
+        perSource.set(lead.source, (perSource.get(lead.source) ?? 0) + 1);
+      }
+
+      done++;
+      await deps.progress?.(done, total);
+      if (deps.checkpoint) await deps.checkpoint();
     }
-
-    done++;
-    await deps.progress?.(done, total);
-    if (deps.checkpoint) await deps.checkpoint();
   }
 
   for (const [source, count] of perSource) await addEnriched(db, jobId, source, count);
@@ -124,12 +155,14 @@ function isBusinessSite(website: string): boolean {
 }
 
 async function freshObservation(db: Db, host: string, cacheDays: number): Promise<WebsiteObservation | null> {
-  const notBefore = new Date(Date.now() - cacheDays * 86_400_000);
+  const notBefore = new Date(Math.max(Date.now() - cacheDays * 86_400_000, EXTRACTOR_REVISED_AT));
   const [row] = await db
     .select()
     .from(websiteObservations)
     .where(and(eq(websiteObservations.host, host), gte(websiteObservations.checkedAt, notBefore)));
-  return row ?? null;
+  if (!row) return null;
+  const retryEmptyBefore = Date.now() - EMPTY_CACHE_DAYS * 86_400_000;
+  return row.pagesFetched > 0 || row.checkedAt.getTime() >= retryEmptyBefore ? row : null;
 }
 
 function detailsFromObservation(row: WebsiteObservation): SiteDetails {
@@ -177,9 +210,22 @@ async function applyDetails(db: Db, lead: Lead, details: SiteDetails, country?: 
   if (emails.length || Object.keys(details.socials).length) {
     await upsertContacts(db, lead.id, emails, details.socials, source);
   }
+  if (!details.emails.length) await dropJunkEmails(db, lead.id);
   // The listing's own number stays authoritative; the site's fills only a gap.
   if (!lead.phone && details.phone) await fillPhone(db, lead.id, details.phone, country);
   await db.update(leads).set({ enriched: true }).where(eq(leads.id, lead.id));
+}
+
+/** An earlier crawl may have stored a tracker key as the lead's email; nothing replaces it here. */
+async function dropJunkEmails(db: Db, leadId: number): Promise<void> {
+  const [row] = await db.select().from(leadContacts).where(eq(leadContacts.leadId, leadId));
+  if (row?.emailSource !== "website" || !row.emails?.length) return;
+  const kept = row.emails.filter((email) => !isJunkEmail(email));
+  if (kept.length === row.emails.length) return;
+  await db
+    .update(leadContacts)
+    .set({ emails: kept.length ? kept : null, emailSource: kept.length ? "website" : null })
+    .where(eq(leadContacts.leadId, leadId));
 }
 
 /** One number stays on one lead: a number another lead already has is not copied here. */

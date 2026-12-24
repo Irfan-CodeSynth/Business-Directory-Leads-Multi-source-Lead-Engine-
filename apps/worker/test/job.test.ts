@@ -402,6 +402,25 @@ describe("processJob", () => {
     expect(await leadCount(job.id)).toBe(2);
   });
 
+  it("reads websites only when a finished job is queued with no source reset", async () => {
+    const job = await newJob({ sources: ["osm", "yelp"] });
+    await db.insert(jobSourceStats).values([
+      { jobId: job.id, source: "osm", status: "done" },
+      { jobId: job.id, source: "yelp", status: "blocked" },
+    ]);
+    const built: string[] = [];
+    await processJob(db, job, {
+      log: () => {},
+      adapter: (source) => {
+        built.push(source);
+        throw new Error("no source may be searched");
+      },
+    });
+    expect(built).toEqual([]);
+    expect((await statRow(job.id, "yelp")).status).toBe("blocked");
+    expect((await db.select().from(jobs).where(eq(jobs.id, job.id)))[0]!.status).toBe("done");
+  });
+
   it("re-runs only the throttled source when blocked sources are re-queued", async () => {
     const job = await newJob({ sources: ["osm", "csv"] });
     const osm = new Scripted(

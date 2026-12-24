@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { RefreshCw, ShieldAlert } from "lucide-react";
+import { Globe, RefreshCw, ShieldAlert } from "lucide-react";
 import type { JobSummary, SourceStat } from "@/lib/types";
 import { SOURCE_LABELS, blockedHint, estimateCost, isPaidSource, sourceBadge, usd } from "@/lib/sourceMeta";
 
@@ -30,7 +30,7 @@ export default function SourceBreakdown({ job }: { job: JobSummary }) {
     (s) => s.status === "blocked" || s.status === "error" || s.status === "cancelled",
   );
 
-  async function rerun(mode: "all" | "blocked") {
+  async function rerun(mode: "all" | "blocked" | "websites") {
     setBusy(true);
     setMessage(null);
     try {
@@ -121,6 +121,16 @@ export default function SourceBreakdown({ job }: { job: JobSummary }) {
             Re-run blocked sources
           </button>
         )}
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => rerun("websites")}
+          title="Reads the websites of this job's leads again for phones, emails and social links. No source is searched, so it costs nothing."
+          className="inline-flex items-center gap-2 rounded-xl border border-accent/40 bg-accent-soft px-3.5 py-2 text-xs font-semibold text-accent transition hover:border-accent active:scale-95 disabled:opacity-50"
+        >
+          <Globe className="h-3.5 w-3.5" />
+          Re-check websites (free)
+        </button>
         <button
           type="button"
           disabled={busy}

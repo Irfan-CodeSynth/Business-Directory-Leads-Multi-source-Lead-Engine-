@@ -491,13 +491,34 @@ export function normaliseProfileUrl(raw: string): string | null {
   return null;
 }
 
+const PROFILE_BASE: Record<string, string> = {
+  facebook: "https://www.facebook.com/",
+  instagram: "https://www.instagram.com/",
+  linkedin: "https://www.linkedin.com/company/",
+  tiktok: "https://www.tiktok.com/@",
+  twitter: "https://x.com/",
+  youtube: "https://www.youtube.com/@",
+};
+
+/** Mappers write the profile as a url, a bare domain, or just the handle (`@acme`). */
+function socialTagUrl(network: string, raw: string): string | null {
+  const value = raw.trim();
+  const base = PROFILE_BASE[network];
+  if (base && /^@?[a-z0-9._-]+$/i.test(value) && !/\.(com|be)$/i.test(value)) return base + value.replace(/^@/, "");
+  return normaliseProfileUrl(value);
+}
+
+/** How many ways a listing gives to reach the business: phone, website, email, socials. */
+const reachability = (lead: RawLead) =>
+  [lead.phone, lead.website, lead.emails?.length, Object.keys(lead.socials ?? {}).length].filter(Boolean).length;
+
 function socialsFrom(tags: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(tags)) {
     const bare = key.replace(/^(contact|social_media):/i, "").toLowerCase();
     const name = SOCIAL_KEYS[bare];
     if (!name) continue;
-    const urlish = normaliseProfileUrl(value);
+    const urlish = socialTagUrl(name, value);
     if (urlish) out[name] = urlish;
   }
   return out;
@@ -869,6 +890,9 @@ export function createOsmAdapter(options: OsmAdapterOptions = {}): SourceAdapter
 
       const nearby = leads.filter((lead) => !outsidePlace(lead.city, area.placeName));
       const elsewhere = leads.length - nearby.length;
+      // The map holds more businesses than a run asks for, and many carry only a name.
+      // Taking the reachable ones first is free; a tie keeps the map's own order.
+      nearby.sort((a, b) => reachability(b) - reachability(a));
       if (elsewhere > 0) {
         hooks.log(`${label}: skipped ${elsewhere} element(s) tagged to another city`);
       }

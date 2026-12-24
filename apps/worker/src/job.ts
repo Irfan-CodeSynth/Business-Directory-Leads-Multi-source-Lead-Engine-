@@ -296,7 +296,11 @@ export async function processJob(db: Db, job: Job, deps: JobDeps = {}): Promise<
     .from(jobSourceStats)
     .where(eq(jobSourceStats.jobId, job.id));
   const finished = new Set(statRows.filter((s) => s.status === "done").map((s) => s.source));
-  const toRun = job.sources.filter((source) => !finished.has(source)).sort(bySourcePriority);
+  // A website re-check queues the job with no source reset to `pending`: every source is
+  // left as it ended, so nothing is searched (or billed) again and only the sites are read.
+  const settled = new Set(statRows.filter((s) => s.status !== "pending" && s.status !== "running").map((s) => s.source));
+  const recheckOnly = job.sources.length > 0 && job.sources.every((source) => settled.has(source));
+  const toRun = recheckOnly ? [] : job.sources.filter((source) => !finished.has(source)).sort(bySourcePriority);
   for (const source of job.sources.filter((s) => finished.has(s))) {
     log(`${source}: already finished, left as it is`);
   }
