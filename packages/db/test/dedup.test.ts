@@ -5,6 +5,7 @@ import {
   formatAddress,
   isGenericName,
   nameKey,
+  completePhone,
   phoneE164,
   phonesE164,
   websiteHost,
@@ -48,6 +49,22 @@ describe("phoneE164", () => {
     expect(phoneE164("(512) 555-0123", "US")).toBe("+15125550123");
     expect(phoneE164("(512) 555-0123", "GB")).toBeNull();
     expect(phoneE164("(512) 555-0123", "ZZ")).toBe("+15125550123");
+  });
+
+  it("refuses a number with digits missing, in any country", () => {
+    for (const cut of ["(512) 555-012", "+1 512 555 012", "+1868300931", "+44 20 7183", "+33 1 23 45 67 8"]) {
+      expect(phoneE164(cut), cut).toBeNull();
+    }
+    expect(phoneE164("020 7183", "GB")).toBeNull();
+    expect(phoneE164("512-555-01234")).toBeNull(); // a digit too many is as wrong as one too few
+  });
+
+  it("keeps the complete numbers of a field as they were written", () => {
+    expect(completePhone(" (512) 555-0123 x45 ")).toBe("(512) 555-0123 x45");
+    expect(completePhone("512-555-01; 512-555-0199")).toBe("512-555-0199");
+    expect(completePhone("512-555-0123 / 512-555-0199")).toBe("512-555-0123; 512-555-0199");
+    expect(completePhone("555-0123")).toBeNull();
+    expect(completePhone(null)).toBeNull();
   });
 
   it("finds both numbers in a field that lists two", () => {

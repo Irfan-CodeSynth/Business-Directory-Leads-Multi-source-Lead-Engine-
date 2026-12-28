@@ -326,6 +326,24 @@ describe("enrichLeads host cache", () => {
     expect(rows.find((r) => r.id === taken.id)!.phone).toBe("(512) 555-0199");
   });
 
+  it("replaces a listing's cut-off number with the site's full one, and never stores a cut-off one", async () => {
+    const job = await newJob();
+    const cut = await newLead(job.id, { externalId: "a", dedupKey: "n:osm:a", phone: "512-555-01" });
+    const blank = await newLead(job.id, { externalId: "b", dedupKey: "n:osm:b", website: "https://other.example.org" });
+    const markup = (telephone: string) =>
+      `<script type="application/ld+json">${JSON.stringify({ "@type": "LocalBusiness", telephone })}</script>`;
+    const { fetchPage } = site({
+      "https://acmeplumbing.com": markup("+1 512 555 0142"),
+      "https://other.example.org": markup("+1 512 555"),
+    });
+
+    await enrichLeads(db, job.id, { fetchPage, config: fast });
+
+    const rows = await db.select().from(leads).where(eq(leads.jobId, job.id));
+    expect(rows.find((r) => r.id === cut.id)).toMatchObject({ phone: "+1 512 555 0142", phoneE164: "+15125550142" });
+    expect(rows.find((r) => r.id === blank.id)!.phone).toBeNull();
+  });
+
   it("does not copy a site's number onto a second lead", async () => {
     const job = await newJob();
     await newLead(job.id, { externalId: "a", dedupKey: "n:osm:a" });

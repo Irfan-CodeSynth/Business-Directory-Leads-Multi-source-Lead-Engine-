@@ -402,10 +402,10 @@ export function selectorsForKeyword(keyword: string, categoryId?: string | null)
   return [...selectors];
 }
 
-/** Ask for more raw elements than needed: unnamed and abandoned ones get dropped. */
+/** Ask for more raw elements than needed: many map entries carry no phone, or no name, and get dropped. */
 export function overpassCap(maxItems: number): number {
   const cap = Number.isFinite(maxItems) ? Math.trunc(maxItems) : 25;
-  return Math.min(Math.max(cap * 3, 30), 500);
+  return Math.min(Math.max(cap * 6, 60), 1000);
 }
 
 export function buildOverpassQuery(box: Box, selectors: string[], cap: number): string {
@@ -576,10 +576,15 @@ export function elementToLead(el: OverpassElement): RawLead | null {
   const lat = num(el.lat ?? el.center?.lat);
   const lon = num(el.lon ?? el.center?.lon);
 
+  const [phone = null, ...otherPhones] = new Set(
+    ["phone", "contact:phone", "phone:mobile", "contact:mobile"].flatMap((key) => tags[key]?.trim() || []),
+  );
+
   return {
     externalId: `${el.type.slice(0, 1)}${el.id}`,
     name,
-    phone: firstTag(tags, ["phone", "contact:phone", "phone:mobile", "contact:mobile"]),
+    phone,
+    ...(otherPhones.length ? { otherPhones } : {}),
     website: firstTag(tags, ["website", "contact:website", "url"]),
     profileUrl: `https://www.openstreetmap.org/${el.type}/${el.id}`,
     address: streetLine(tags),
@@ -903,8 +908,7 @@ export function createOsmAdapter(options: OsmAdapterOptions = {}): SourceAdapter
           stopped = true;
           break;
         }
-        await hooks.emit(lead);
-        emitted++;
+        if ((await hooks.emit(lead)) !== false) emitted++;
       }
       return { emitted, requestsUsed: hooks.budget.spent(), stopped };
     },

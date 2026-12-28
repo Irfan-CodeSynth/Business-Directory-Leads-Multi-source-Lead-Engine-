@@ -585,8 +585,7 @@ export function createApifyAdapter(options: ApifyAdapterOptions): SourceAdapter 
           dropped++;
           continue;
         }
-        await hooks.emit(lead);
-        emitted++;
+        if ((await hooks.emit(lead)) !== false) emitted++;
       }
       if (dropped > 0) hooks.log(`${source}: ignored ${dropped} row(s) that were not businesses`);
       if (results.length > allowed) {

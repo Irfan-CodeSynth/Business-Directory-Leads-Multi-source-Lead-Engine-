@@ -302,6 +302,51 @@ describe("processJob", () => {
     expect(await db.select({ id: leads.id }).from(leads).where(eq(leads.jobId, job.id))).toHaveLength(3);
   });
 
+  it("saves only directory listings with a complete number, and says how many it skipped", async () => {
+    const job = await newJob({ sources: ["osm", "yelp", "hotfrog"] });
+    const bare = { postalCode: null, website: null };
+    const { adapter } = track(
+      harness({
+        osm: new Scripted("osm", [
+          [
+            listing({ externalId: "n1", name: "No Number Co", phone: null }),
+            listing({ externalId: "n2", name: "Full Number Co", phone: "(512) 555-0101" }),
+          ],
+        ]),
+        yelp: new Scripted("yelp", [[listing({ ...bare, externalId: "y1", name: "Short Number Co", phone: "(512) 555-01" })]]),
+        hotfrog: new Scripted("hotfrog", [
+          [
+            // The shape HotFrog really publishes: a number a digit short, then the full one.
+            listing({ ...bare, externalId: "h1", name: "Second Number Co", phone: "+1868300931", otherPhones: ["+18685550123"] }),
+            listing({ ...bare, externalId: "h2", name: "Mixed Field Co", phone: "512-555-01; 512-555-0102" }),
+          ],
+        ]),
+      }),
+    );
+    const lines: string[] = [];
+
+    await processJob(db, job, { adapter, log: (line) => lines.push(line), ...noEnrich });
+
+    const saved = await db.select().from(leads);
+    expect(Object.fromEntries(saved.map((lead) => [lead.name, lead.phone]))).toEqual({
+      "Full Number Co": "(512) 555-0101",
+      "Second Number Co": "+18685550123",
+      "Mixed Field Co": "512-555-0102",
+    });
+    expect(lines).toContain("osm: skipped 1 listing(s) without a complete phone number");
+    expect(lines).toContain("yelp: skipped 1 listing(s) without a complete phone number");
+    expect(await jobRow(job.id)).toMatchObject({ status: "done", leadsFound: 3 });
+  });
+
+  it("keeps an imported row as it is, whatever its phone", async () => {
+    const job = await newJob({ sources: ["csv"] });
+    const { adapter } = track(
+      harness({ csv: new Scripted("csv", [[listing({ externalId: "r0", phone: "555-01" }), listing({ externalId: "r1", name: "Blank Co", phone: null, website: null, postalCode: null })]]) }),
+    );
+    await processJob(db, job, { adapter, log: quiet, ...noEnrich });
+    expect((await db.select().from(leads)).map((lead) => lead.phone).sort()).toEqual(["555-01", null]);
+  });
+
   it("keeps one lead, the map's, when three sources list one number", async () => {
     // Ticked worst-first on purpose: the order must not decide who wins.
     const job = await newJob({
