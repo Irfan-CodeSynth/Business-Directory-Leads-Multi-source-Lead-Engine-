@@ -24,7 +24,7 @@ import {
   type SearchHooks,
   type SourceAdapter,
 } from "./adapters/types.js";
-import { ingestLead } from "./ingest.js";
+import { ingestLead, withCompletePhone } from "./ingest.js";
 import { enrichLeads } from "./enrichment.js";
 import type { EnrichConfig, PageFetcher } from "./enrich.js";
 
@@ -227,11 +227,21 @@ async function runSource(
   const target = source === "csv" ? Number.POSITIVE_INFINITY : job.leadTarget;
   const stillNeeded = () => Math.max(0, target - (total.created + pending.created));
 
+  let withoutPhone = 0;
   const hooks: SearchHooks = {
-    emit: async (raw: RawLead) => {
+    emit: async (listing: RawLead) => {
+      // A directory listing nobody can call is not a lead. An imported list is the owner's
+      // own, so its rows are kept as they are.
+      const raw = source === "csv" ? listing : withCompletePhone(listing, country);
+      if (!raw) {
+        withoutPhone++;
+        if (await isCancelRequested(db, job.id)) throw new JobCancelled();
+        return false;
+      }
       pending[await ingestLead(db, { jobId: job.id, source, raw, country })]++;
       if (pending.created + pending.skipped + pending.merged >= 10) await flush();
       if (await isCancelRequested(db, job.id)) throw new JobCancelled();
+      return true;
     },
     budget,
     log,
@@ -261,6 +271,7 @@ async function runSource(
     }
   } finally {
     await flush().catch(() => {});
+    if (withoutPhone) log(`${source}: skipped ${withoutPhone} listing(s) without a complete phone number`);
   }
   if (reachedTarget) log(`${source}: reached its target of ${job.leadTarget} new leads`);
   return total;

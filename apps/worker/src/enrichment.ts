@@ -7,6 +7,7 @@
  */
 import { and, eq, gte, inArray, ne, sql } from "drizzle-orm";
 import {
+  completePhone,
   jobSourceStats,
   knownBusinesses,
   leadContacts,
@@ -110,7 +111,7 @@ export async function enrichLeads(db: Db, jobId: number, deps: EnrichDeps = {}):
         details = detailsFromObservation(cached);
       } else {
         const pages = crawled[i] ?? [];
-        details = detailsFromPages(pages);
+        details = detailsFromPages(pages, deps.country);
         await recordObservation(db, host, details, pages.length);
         stats.hostsCrawled++;
       }
@@ -211,8 +212,10 @@ async function applyDetails(db: Db, lead: Lead, details: SiteDetails, country?: 
     await upsertContacts(db, lead.id, emails, details.socials, source);
   }
   if (!details.emails.length) await dropJunkEmails(db, lead.id);
-  // The listing's own number stays authoritative; the site's fills only a gap.
-  if (!lead.phone && details.phone) await fillPhone(db, lead.id, details.phone, country);
+  // The listing's own number stays authoritative; the site's fills only a gap, or replaces
+  // a directory's number that has digits missing.
+  const usable = lead.source === "csv" ? lead.phone : completePhone(lead.phone, country);
+  if (!usable && details.phone) await fillPhone(db, lead.id, details.phone, country);
   await db.update(leads).set({ enriched: true }).where(eq(leads.id, lead.id));
 }
 
@@ -231,21 +234,21 @@ async function dropJunkEmails(db: Db, leadId: number): Promise<void> {
 /** One number stays on one lead: a number another lead already has is not copied here. */
 async function fillPhone(db: Db, leadId: number, phone: string, country?: string | null): Promise<void> {
   const numbers = phonesE164(phone, country);
-  if (numbers.length) {
-    const [owner] = await db
-      .select({ id: leads.id })
-      .from(leads)
-      .where(and(inArray(leads.phoneE164, numbers), ne(leads.id, leadId)))
-      .limit(1);
-    if (owner) return;
-  }
-  const set = { phone, phoneE164: numbers[0] ?? null };
-  await db.update(leads).set(set).where(and(eq(leads.id, leadId), sql`${leads.phone} is null`));
+  // A number with digits missing is worse than none.
+  if (!numbers.length) return;
+  const [owner] = await db
+    .select({ id: leads.id })
+    .from(leads)
+    .where(and(inArray(leads.phoneE164, numbers), ne(leads.id, leadId)))
+    .limit(1);
+  if (owner) return;
+  const set = { phone: completePhone(phone, country), phoneE164: numbers[0]! };
+  await db.update(leads).set(set).where(eq(leads.id, leadId));
   // The ledger learns it too, or the next source to list this number would not match.
   await db
     .update(knownBusinesses)
     .set(set)
-    .where(and(eq(knownBusinesses.leadId, leadId), sql`${knownBusinesses.phone} is null`));
+    .where(and(eq(knownBusinesses.leadId, leadId), sql`${knownBusinesses.phoneE164} is null`));
 }
 
 async function addEnriched(db: Db, jobId: number, source: Source, count: number): Promise<void> {

@@ -227,6 +227,14 @@ describe("detailsFromPages", () => {
   });
 });
 
+describe("detailsFromPages with a cut-off number", () => {
+  it("picks the complete number over an incomplete one, wherever the page publishes it", () => {
+    const html = `<script type="application/ld+json">{"@type":"LocalBusiness","telephone":"+1 512 555"}</script>
+      <a href="tel:512-555-01">Call</a><a href="tel:512-555-01">Call</a><a href="tel:512-555-0142">Office</a>`;
+    expect(detailsFromPages([{ url: "https://acme.com", html }], "US").phone).toBe("512-555-0142");
+  });
+});
+
 describe("parseLocalBusiness", () => {
   it("reads email, phone and sameAs from a graph of schema.org objects", () => {
     const html = `
@@ -239,7 +247,7 @@ describe("parseLocalBusiness", () => {
       </script>`;
     const out = parseLocalBusiness(html);
     expect(out.emails).toEqual(["dispatch@acme.com"]);
-    expect(out.phone).toBe("(512) 555-0142");
+    expect(out.phones).toEqual(["(512) 555-0142"]);
     expect(out.socials).toEqual({
       facebook: "https://www.facebook.com/acmeplumbing",
       instagram: "https://www.instagram.com/acmeplumbing",
@@ -255,12 +263,12 @@ describe("parseLocalBusiness", () => {
       ]}</script>
       <script type="application/ld+json">not json{</script>`;
     const out = parseLocalBusiness(html);
-    expect(out.phone).toBe("+15125550188");
+    expect(out.phones).toEqual(["+15125550188"]);
     // A person's email inside a Recipe is not the business's contact address.
     expect(out.emails).toEqual([]);
   });
 
   it("returns nothing for a page with no structured data", () => {
-    expect(parseLocalBusiness("<p>plain page</p>")).toEqual({ emails: [], socials: {}, phone: null, name: null });
+    expect(parseLocalBusiness("<p>plain page</p>")).toEqual({ emails: [], socials: {}, phones: [], name: null });
   });
 });

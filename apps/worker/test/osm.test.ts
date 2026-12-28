@@ -175,10 +175,10 @@ describe("selectorsForKeyword", () => {
 
 describe("overpassCap", () => {
   it("asks for headroom but never for a sweep", () => {
-    expect(overpassCap(25)).toBe(75);
-    expect(overpassCap(1)).toBe(30);
-    expect(overpassCap(1000)).toBe(500);
-    expect(overpassCap(Number.NaN)).toBe(75);
+    expect(overpassCap(25)).toBe(150);
+    expect(overpassCap(1)).toBe(60);
+    expect(overpassCap(1000)).toBe(1000);
+    expect(overpassCap(Number.NaN)).toBe(150);
   });
 });
 
@@ -643,6 +643,21 @@ describe("createOsmAdapter().search", () => {
     );
     await adapter.search({ keyword: "plumber", location: "Austin, TX", maxItems: 2 }, hooks);
     expect(leads.map((l) => l.name)).toEqual(["Full Plumbing", "Phone Plumbing"]);
+
+    // A listing the run turns away does not use up the cap: the next one is tried instead.
+    const offered: string[] = [];
+    const outcome = await adapter.search(
+      { keyword: "plumber", location: "Austin, TX", maxItems: 1 },
+      { ...hooks, emit: (lead) => offered.push(lead.name) > 1 },
+    );
+    expect(offered).toEqual(["Full Plumbing", "Phone Plumbing"]);
+    expect(outcome.emitted).toBe(1);
+  });
+
+  it("carries every phone tag a listing has, so a full number can replace a cut-off one", () => {
+    const tags = { name: "Two Tags", craft: "plumber", phone: "+1 512 555", "contact:phone": "+1 512 555 0103" };
+    const lead = elementToLead({ type: "node", id: 9, tags })!;
+    expect([lead.phone, lead.otherPhones]).toEqual(["+1 512 555", ["+1 512 555 0103"]]);
   });
 
   it("drops a business that tags itself into a neighbouring city", async () => {

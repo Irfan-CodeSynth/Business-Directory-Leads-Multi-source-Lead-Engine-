@@ -139,6 +139,16 @@ describe("ingestLead", () => {
     expect((await rows(leads)).filter((l) => l.phoneE164 === "+15125550142")).toHaveLength(1);
   });
 
+  it("replaces a number saved with digits missing when a later listing has the full one", async () => {
+    const job = await newJob();
+    await ingest(job.id, "osm", lead({ phone: "512-555-01" }));
+    expect(await ingest(job.id, "csv", lead({ externalId: "j1r0", phone: "(512) 555-0142" }))).toBe("merged");
+    const [row] = await rows(leads);
+    expect(row).toMatchObject({ phone: "(512) 555-0142", phoneE164: "+15125550142" });
+    const [known] = await rows(knownBusinesses);
+    expect(known).toMatchObject({ phone: "(512) 555-0142", phoneE164: "+15125550142" });
+  });
+
   it("recognises the same business by name and postcode when the phone is missing", async () => {
     const job = await newJob();
     await ingest(job.id, "osm", lead());

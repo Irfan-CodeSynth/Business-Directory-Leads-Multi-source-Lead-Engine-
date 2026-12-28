@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import {
+  completePhone,
   dedupKeyFor,
   knownBusinesses,
   leadContacts,
@@ -142,6 +143,17 @@ async function findBySecondNumber(
   return null;
 }
 
+/**
+ * The listing with only its complete numbers, or null when it publishes none. A directory
+ * row can carry a cut-off number beside the full one, so every number it lists is tried.
+ */
+export function withCompletePhone(raw: RawLead, country?: string | null): RawLead | null {
+  const [phone, ...otherPhones] = [raw.phone, ...(raw.otherPhones ?? [])].flatMap(
+    (value) => completePhone(value, country) ?? [],
+  );
+  return phone ? { ...raw, phone, otherPhones } : null;
+}
+
 export function identityOf(raw: RawLead, source: string, country?: string | null): DedupFields {
   return dedupKeyFor({
     name: raw.name,
@@ -163,10 +175,13 @@ export function identityOf(raw: RawLead, source: string, country?: string | null
  * the same business.
  */
 export async function fillBlanks(store: Store, leadId: number, raw: RawLead, fields: DedupFields): Promise<void> {
+  // A number saved with digits missing has no `phone_e164`; a complete one replaces it,
+  // except on an imported lead, whose phone is what the owner typed.
+  const incomplete = sql`(${fields.phoneE164}::text is not null and ${leads.phoneE164} is null and ${leads.source} <> 'csv')`;
   await store
     .update(leads)
     .set({
-      phone: sql`coalesce(${leads.phone}, ${raw.phone ?? null})`,
+      phone: sql`case when ${incomplete} then ${raw.phone ?? null} else coalesce(${leads.phone}, ${raw.phone ?? null}) end`,
       phoneE164: sql`coalesce(${leads.phoneE164}, ${fields.phoneE164})`,
       profileUrl: sql`coalesce(${leads.profileUrl}, ${raw.profileUrl ?? null})`,
       address: sql`coalesce(${leads.address}, ${raw.address ?? null})`,
@@ -265,7 +280,9 @@ async function extendLedger(
       // `jsonb_build_object` is variadic "any", so an untyped parameter cannot be
       // resolved — the casts are required, not cosmetic.
       externalIds: sql`${knownBusinesses.externalIds} || jsonb_build_object(${source}::text, ${raw.externalId}::text)`,
-      phone: sql`coalesce(${knownBusinesses.phone}, ${raw.phone ?? null})`,
+      // Follows `fillBlanks`: a complete number replaces one saved with digits missing.
+      phone: sql`case when ${fields.phoneE164}::text is not null and ${knownBusinesses.phoneE164} is null
+        then ${raw.phone ?? null} else coalesce(${knownBusinesses.phone}, ${raw.phone ?? null}) end`,
       phoneE164: sql`coalesce(${knownBusinesses.phoneE164}, ${fields.phoneE164})`,
       postalCode: sql`coalesce(${knownBusinesses.postalCode}, ${fields.postalCode})`,
       cityKey: sql`coalesce(${knownBusinesses.cityKey}, ${fields.cityKey})`,

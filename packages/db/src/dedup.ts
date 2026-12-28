@@ -128,8 +128,8 @@ export function nameKey(raw: string): string {
 /**
  * North-American numbers get strict E.164 so "(512) 555-0123", "1-512-555-0123"
  * and "+15125550123" collapse to one key. A `country` outside North America reads local
- * formats too, so "020 7183 8750" in a GB run is "+442071838750". Anything we cannot
- * classify confidently returns null and falls through to the address/host tiers.
+ * formats too, so "020 7183 8750" in a GB run is "+442071838750". A number with digits
+ * missing, or one we cannot classify confidently, returns null.
  */
 export function phoneE164(raw: string | null | undefined, country?: string | null): string | null {
   if (!raw) return null;
@@ -142,8 +142,9 @@ export function phoneE164(raw: string | null | undefined, country?: string | nul
   if (hadPlus || abroad) {
     const parsed = parsePhoneNumberFromString(withoutExt, abroad ? region : undefined);
     if (parsed?.isValid()) return parsed.number;
-    // Ten bare digits are not a US number just because they fit one, when the run is not there.
-    if (!hadPlus) return null;
+    // Ten digits are not a US number just because they fit one: not in a run abroad, and not
+    // behind another country's code, where they are a foreign number with digits missing.
+    if (!hadPlus || !/^\D*1/.test(withoutExt)) return null;
   }
 
   let digits = withoutExt.replace(/\D/g, "");
@@ -151,26 +152,37 @@ export function phoneE164(raw: string | null | undefined, country?: string | nul
 
   if (digits.length === 11 && digits.startsWith("1")) digits = digits.slice(1);
 
-  if (/^[2-9]\d{2}[2-9]\d{6}$/.test(digits)) return `+1${digits}`;
-  // Anything else that still starts with 1 is a US number that arrived truncated or
-  // malformed; guessing a country code here would merge unrelated businesses.
-  if (digits.startsWith("1")) return null;
-  if (hadPlus && digits.length >= 8 && digits.length <= 15) return `+${digits}`;
-  return null;
+  // Anything else arrived truncated or malformed; guessing would merge unrelated businesses.
+  return /^[2-9]\d{2}[2-9]\d{6}$/.test(digits) ? `+1${digits}` : null;
 }
 
 /**
- * Every distinct number in one phone field. Listings write "512-555-0123; 512-555-0199"
+ * Every complete number in one phone field, as written and in E.164. Listings write "512-555-0123; 512-555-0199"
  * or "... / ...", so the field is read whole first (a German number carries a slash of
  * its own) and only split when it is too long to be one number.
  */
-export function phonesE164(raw: string | null | undefined, country?: string | null): string[] {
+function readPhones(raw: string | null | undefined, country?: string | null): { text: string; e164: string }[] {
   if (!raw) return [];
   const fits = raw.replace(/\D/g, "").length <= 15;
   const whole = fits ? phoneE164(raw, country) : null;
-  if (whole) return [whole];
-  const parts = raw.split(/[;,|/\n]|\s(?:or|and|&)\s/i).map((part) => phoneE164(part, country));
-  return [...new Set(parts.filter((part): part is string => part !== null))];
+  if (whole) return [{ text: raw.trim(), e164: whole }];
+  return raw.split(/[;,|/\n]|\s(?:or|and|&)\s/i).flatMap((part) => {
+    const e164 = phoneE164(part, country);
+    return e164 ? [{ text: part.trim(), e164 }] : [];
+  });
+}
+
+/** Every distinct complete number in one phone field. */
+export function phonesE164(raw: string | null | undefined, country?: string | null): string[] {
+  return [...new Set(readPhones(raw, country).map((phone) => phone.e164))];
+}
+
+/**
+ * The phone field with only its complete numbers left, in the listing's own spelling:
+ * "512-555-01; 512-555-0199" is "512-555-0199". Null when no number is complete.
+ */
+export function completePhone(raw: string | null | undefined, country?: string | null): string | null {
+  return readPhones(raw, country).map((phone) => phone.text).join("; ") || null;
 }
 
 /** US ZIP-5 only; other countries keep the alphanumeric code verbatim. */

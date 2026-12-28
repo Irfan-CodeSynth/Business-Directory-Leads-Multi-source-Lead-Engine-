@@ -10,7 +10,7 @@ export interface RawLead {
   externalId: string;
   name: string;
   phone?: string | null;
-  /** Further numbers on the same listing. Used to recognise duplicates, never displayed. */
+  /** Further numbers on the same listing: they recognise duplicates, and stand in for an incomplete `phone`. */
   otherPhones?: string[];
   website?: string | null;
   profileUrl?: string | null;
@@ -86,8 +86,11 @@ export function makeSpend(monthlyCap: number, alreadySpent = 0): ResultSpend {
 }
 
 export interface SearchHooks {
-  /** Called as each business is parsed, so the ledger can be written incrementally. */
-  emit(lead: RawLead): void | Promise<void>;
+  /**
+   * Called as each business is parsed, so the ledger can be written incrementally.
+   * `false` means the run turned the listing away, so it does not count as emitted.
+   */
+  emit(lead: RawLead): void | boolean | Promise<void | boolean>;
   budget: RequestBudget;
   log(message: string): void;
   /**

@@ -30,7 +30,13 @@ then the map, Yelp, HotFrog (`sourcePriority` in `packages/db/src/schema.ts`). N
 in international form, reading local formats in the run's country. Branches that publish one central
 number therefore become one lead.
 
-Listings without a phone fall back to tiered keys (`packages/db/src/dedup.ts`): name+postcode →
+**Only complete phone numbers are saved.** A map, Yelp or HotFrog listing with no phone, or whose
+numbers all have digits missing, is skipped and does not count toward the lead target; the worker log
+says how many were. When a listing gives several numbers, the complete ones are kept. Local formats
+are read in the run's country. The same check applies to numbers read from a business's website. A
+skipped Yelp or HotFrog row is still billed by Apify. CSV imports are your own list, so every row is kept.
+
+Leads without a phone (from CSV imports or older runs) fall back to tiered keys (`packages/db/src/dedup.ts`): name+postcode →
 name+website host → source external id → name+city (never cross-source). Names are normalised
 ("Acme Plumbing, Inc." ≡ "acme plumbing"), and generic or single-token names are excluded from the
 cross-source ledger so they cannot swallow unrelated businesses.
@@ -332,7 +338,7 @@ does not attempt to satisfy on its own.
 What is taken from a page: `mailto:` and free-text emails (asset filenames and template
 placeholders filtered), one profile link per social network (share widgets, hashtag pages, `/p/`
 posts and the platform's own footer accounts filtered), and `application/ld+json` `LocalBusiness`
-data. Phones come **only** from that structured markup — a free-text phone regex over arbitrary HTML
+data. Phones come **only** from that structured markup and `tel:` links — a free-text phone regex over arbitrary HTML
 turns order numbers and dates into "contact details".
 
 ## Deployment ($0/month)

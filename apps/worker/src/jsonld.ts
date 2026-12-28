@@ -4,7 +4,8 @@ import { classifySocial, normalizeSocialUrl, type SocialNetwork } from "./social
 export interface StructuredDetails {
   emails: string[];
   socials: Partial<Record<SocialNetwork, string>>;
-  phone: string | null;
+  /** Every number the business markup lists, in page order. */
+  phones: string[];
   name: string | null;
 }
 
@@ -58,7 +59,7 @@ const typeName = (type: unknown) => String(type).toLowerCase().replace(/^.*[/#:]
 const JSONLD_RE = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
 
 export function parseLocalBusiness(html: string): StructuredDetails {
-  const out: StructuredDetails = { emails: [], socials: {}, phone: null, name: null };
+  const out: StructuredDetails = { emails: [], socials: {}, phones: [], name: null };
   for (const block of html.matchAll(JSONLD_RE)) {
     let data: unknown;
     try {
@@ -80,7 +81,7 @@ export function parseLocalBusiness(html: string): StructuredDetails {
       if (typeof email === "string") pushEmail(out, email);
       else if (Array.isArray(email)) for (const e of email) if (typeof e === "string") pushEmail(out, e);
 
-      out.phone ??= telephoneOf(node);
+      out.phones.push(...telephonesOf(node));
       for (const url of asArray(node["sameAs"])) {
         if (typeof url !== "string") continue;
         const network = classifySocial(url);
@@ -96,17 +97,12 @@ function pushEmail(out: StructuredDetails, value: string): void {
   if (email.includes("@") && !out.emails.includes(email)) out.emails.push(email);
 }
 
-/** `telephone`, or the first telephone in any `contactPoint`. */
-function telephoneOf(node: Record<string, unknown>): string | null {
-  const direct = node["telephone"];
-  if (typeof direct === "string" && direct.trim()) return direct.trim();
-  for (const point of asArray(node["contactPoint"])) {
-    if (point && typeof point === "object") {
-      const phone = (point as Record<string, unknown>)["telephone"];
-      if (typeof phone === "string" && phone.trim()) return phone.trim();
-    }
-  }
-  return null;
+/** `telephone`, then the telephone of each `contactPoint`. */
+function telephonesOf(node: Record<string, unknown>): string[] {
+  const points = asArray(node["contactPoint"]).map((point) => (point as Record<string, unknown> | null)?.["telephone"]);
+  return [...asArray(node["telephone"]), ...points].flatMap((phone) =>
+    typeof phone === "string" && phone.trim() ? [phone.trim()] : [],
+  );
 }
 
 const asArray = (value: unknown): unknown[] => (Array.isArray(value) ? value : value == null ? [] : [value]);

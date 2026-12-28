@@ -4,6 +4,7 @@
  * Nothing here bypasses a login, a paywall or robots.txt — pages the site serves
  * anonymously, and allows crawlers to read, are the pages we read.
  */
+import { completePhone } from "@dleads/db";
 import { parseLocalBusiness } from "./jsonld.js";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { extractSocials, socialNetworks, type SocialNetwork } from "./socials.js";
@@ -134,9 +135,10 @@ function ownDomainFirst(emails: string[], host: string | null): string[] {
 /**
  * The number behind the page's "call us" links. Those are published to be dialled, unlike
  * digits in free text. A page linking more than three numbers is a list of branches, and
- * picking one would put the wrong phone on the lead.
+ * picking one would put the wrong phone on the lead. A link with digits missing only wins
+ * when no other is complete.
  */
-export function extractTelPhone(html: string): string | null {
+export function extractTelPhone(html: string, country?: string | null): string | null {
   const counts = new Map<string, { phone: string; uses: number }>();
   for (const match of splitPage(html).markup.matchAll(/href\s*=\s*["']?\s*tel:([^"'>]+)/gi)) {
     const phone = safeDecode(match[1] ?? "").replace(/(?:;|,|ext|x).*$/i, "").trim();
@@ -148,7 +150,9 @@ export function extractTelPhone(html: string): string | null {
     else counts.set(key, { phone, uses: 1 });
   }
   if (counts.size === 0 || counts.size > 3) return null;
-  return [...counts.values()].reduce((best, next) => (next.uses > best.uses ? next : best)).phone;
+  const linked = [...counts.values()];
+  const complete = linked.filter(({ phone }) => completePhone(phone, country));
+  return (complete.length ? complete : linked).reduce((best, next) => (next.uses > best.uses ? next : best)).phone;
 }
 
 function addEmail(set: Set<string>, email: string): void {
@@ -255,8 +259,8 @@ export async function crawlSite(
   return pages;
 }
 
-/** Merges everything the crawled pages publish about the business. */
-export function detailsFromPages(pages: FetchedPage[]): SiteDetails {
+/** Merges everything the crawled pages publish about the business; `country` reads local phone formats. */
+export function detailsFromPages(pages: FetchedPage[], country?: string | null): SiteDetails {
   const host = pages[0] ? hostOf(pages[0].url) : null;
   const emails = new Set(pages.flatMap((p) => extractEmails(p.html, host)));
   // Links a visitor can click outrank urls that only appear in the page's code.
@@ -265,7 +269,7 @@ export function detailsFromPages(pages: FetchedPage[]): SiteDetails {
     ...extractSocials(parts.map((p) => p.code).join("\n")),
     ...extractSocials(parts.map((p) => p.markup).join("\n")),
   };
-  let phone: string | null = null;
+  const phones: string[] = [];
 
   for (const page of pages) {
     const structured = parseLocalBusiness(page.html);
@@ -275,9 +279,15 @@ export function detailsFromPages(pages: FetchedPage[]): SiteDetails {
     }
     // Only a number the site itself published as one. A free-text phone regex over
     // arbitrary HTML turns order numbers and dates into "contact details".
-    phone ??= structured.phone;
+    phones.push(...structured.phones);
   }
-  for (const page of pages) phone ??= extractTelPhone(page.html);
+  for (const page of pages) {
+    const linked = extractTelPhone(page.html, country);
+    if (linked) phones.push(linked);
+  }
+  // An incomplete number is still returned when it is all there is: the observation is
+  // shared by runs in other countries, and `fillPhone` refuses what its run cannot read.
+  const phone = phones.find((value) => completePhone(value, country)) ?? phones[0] ?? null;
 
   return { emails: ownDomainFirst([...emails], host).slice(0, 10), socials, phone };
 }
