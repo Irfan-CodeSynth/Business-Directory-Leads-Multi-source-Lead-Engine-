@@ -1,4 +1,4 @@
-import { countryName, locationLine, type PaidSource } from "@dleads/db";
+import { countryName, locationLine, type PaidSource, type StatSource } from "@dleads/db";
 import {
   BlockedError,
   BudgetExhaustedError,
@@ -45,10 +45,13 @@ export interface ApifyConfig {
   baseUrl: string;
   yelpActor: string;
   hotfrogActor: string;
+  lookupActor?: string;
   country: string;
   runTimeoutS: number;
   pollIntervalMs: number;
 }
+
+export const DEFAULT_LOOKUP_ACTOR = "compass/google-maps-extractor";
 
 function positiveInt(key: string, fallback: number): number {
   const value = Number(process.env[key]);
@@ -61,6 +64,7 @@ export function apifyConfig(): ApifyConfig {
     baseUrl: (process.env.APIFY_BASE_URL ?? "https://api.apify.com/v2").trim().replace(/\/+$/, ""),
     yelpActor: (process.env.APIFY_YELP_ACTOR ?? "memo23/yelp-scraper").trim(),
     hotfrogActor: (process.env.APIFY_HOTFROG_ACTOR ?? "solidcode/hotfrog-scraper").trim(),
+    lookupActor: (process.env.APIFY_LOOKUP_ACTOR || DEFAULT_LOOKUP_ACTOR).trim(),
     country: (process.env.APIFY_COUNTRY ?? "us").trim(),
     runTimeoutS: positiveInt("APIFY_RUN_TIMEOUT_S", 900),
     pollIntervalMs: positiveInt("APIFY_POLL_INTERVAL_MS", 5000),
@@ -442,10 +446,33 @@ export interface ApifyAdapterOptions {
 /** A run in one of these is going to answer again. Anything else is final. */
 const PENDING = new Set(["NEW", "READY", "RUNNING"]);
 
-export function createApifyAdapter(options: ApifyAdapterOptions): SourceAdapter {
-  const source = options.source;
-  const fetchFn = options.fetch ?? fetch;
-  const nap = options.sleep ?? sleep;
+/** One Actor run, from start to the rows it wrote. */
+export interface ActorCall {
+  source: StatSource;
+  cfg: ApifyConfig;
+  /** `user/name`, as Apify's store spells it. */
+  actor: string;
+  /** What this run is for, in the words an error message should use. */
+  describe: string;
+  input: Record<string, unknown>;
+  spend: ResultSpend;
+  budget: RequestBudget;
+  log(message: string): void;
+  shouldStop?: () => boolean;
+  fetch?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+  /** Apify ends a pay-per-event run that reaches this many dollars. */
+  maxChargeUsd?: number;
+}
+
+/** Starts the Actor, waits for it, reads its dataset and charges the month for every row. */
+export async function runActor(
+  call: ActorCall,
+): Promise<{ results: ApifyItem[]; statusMessage: string | null; stopped: boolean; timedOut: boolean }> {
+  const { source, cfg, actor, spend } = call;
+  const fetchFn = call.fetch ?? fetch;
+  const nap = call.sleep ?? sleep;
+  let stopped = false;
 
   async function send(url: string, init: Parameters<typeof fetch>[1], budget: RequestBudget): Promise<HttpResponse> {
     if (budget.exhausted()) throw new BudgetExhaustedError(`${source}: request budget exhausted`);
@@ -467,6 +494,92 @@ export function createApifyAdapter(options: ApifyAdapterOptions): SourceAdapter 
     return res;
   }
 
+  const slug = actor.replace("/", "~");
+  const label = `${slug} ${call.describe}`;
+  const actorPath = `${cfg.baseUrl}/acts/${encodeURIComponent(slug)}`;
+  // `timeout` is how long Apify lets the run take before killing it; `waitForFinish`
+  // is how long it will hold *this* connection open to answer us, and 60 s is its
+  // ceiling. A slower run is polled for afterwards.
+  const waitS = Math.max(1, Math.min(60, Math.floor(cfg.runTimeoutS)));
+  const ceiling = call.maxChargeUsd ? `&maxTotalChargeUsd=${call.maxChargeUsd.toFixed(2)}` : "";
+  const run = await request(
+    cfg,
+    `${actorPath}/runs?timeout=${cfg.runTimeoutS}&waitForFinish=${waitS}${ceiling}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(call.input),
+    },
+    call.budget,
+    `run ${label}`,
+  );
+
+  let { runId, datasetId, status, statusMessage } = parseRun(run.body);
+  // Every answer costs a request, so the wait is capped at APIFY_RUN_TIMEOUT_S worth
+  // of them. Past that the Actor is still running on Apify's clock and a re-run of the
+  // source is cheaper than an idle worker.
+  let pollsLeft = Math.ceil((cfg.runTimeoutS * 1000) / cfg.pollIntervalMs);
+  while (runId && status && PENDING.has(status) && pollsLeft-- > 0) {
+    if (call.shouldStop?.()) {
+      stopped = true;
+      break;
+    }
+    await nap(cfg.pollIntervalMs);
+    const answered = await request(
+      cfg,
+      `${actorPath}/runs/${encodeURIComponent(runId)}`,
+      { method: "GET" },
+      call.budget,
+      `run ${label}`,
+    );
+    const next = parseRun(answered.body);
+    runId = next.runId ?? runId;
+    datasetId = next.datasetId ?? datasetId;
+    status = next.status ?? status;
+    statusMessage = next.statusMessage ?? statusMessage;
+  }
+  if (stopped) return { results: [], statusMessage, stopped, timedOut: false };
+  // A run Apify ended on its timeout has still written (and billed) whatever it scraped
+  // so far, so those rows are read and kept; only an empty one is an error.
+  const timedOut = status === "TIMED-OUT" && !!datasetId;
+  const timeoutError = () =>
+    new Error(`${source} ${label}: run TIMED-OUT after ${cfg.runTimeoutS}s with no results (raise APIFY_RUN_TIMEOUT_S or lower max items)`);
+  if (status && status !== "SUCCEEDED" && !timedOut) {
+    const why =
+      status === "TIMED-OUT"
+        ? " (raise APIFY_RUN_TIMEOUT_S or lower max items)"
+        : PENDING.has(status)
+          ? ` — still running after ${cfg.runTimeoutS}s; re-run this source, or raise APIFY_RUN_TIMEOUT_S`
+          : "";
+    throw new Error(`${source} ${label}: run ${status}${why}`);
+  }
+  if (!datasetId) throw new Error(`${source} ${label}: the run returned no dataset`);
+
+  const items = await request(
+    cfg,
+    `${cfg.baseUrl}/datasets/${encodeURIComponent(datasetId)}/items?clean=true`,
+    { method: "GET" },
+    call.budget,
+    `dataset ${datasetId}`,
+  );
+
+  const results = parseDatasetItems(items.body);
+  // Billed for everything the Actor returned, even the rows it oversupplied past
+  // the cap or that turned out not to be businesses.
+  spend.charge(results.length);
+  if (timedOut) {
+    if (results.length === 0) throw timeoutError();
+    call.log(
+      `${source}: run hit APIFY_RUN_TIMEOUT_S (${cfg.runTimeoutS}s); keeping the ${results.length} result(s) it had collected`,
+    );
+  }
+
+  return { results, statusMessage, stopped, timedOut };
+}
+
+export function createApifyAdapter(options: ApifyAdapterOptions): SourceAdapter {
+  const source = options.source;
+
   return {
     source,
 
@@ -486,91 +599,30 @@ export function createApifyAdapter(options: ApifyAdapterOptions): SourceAdapter 
         return { emitted, requestsUsed: hooks.budget.spent(), stopped };
       }
 
-      const slug = actorFor(source, cfg).replace("/", "~");
-      const actorPath = `${cfg.baseUrl}/acts/${encodeURIComponent(slug)}`;
-      const label = `${slug} "${args.keyword}" in ${args.location}`;
-      // `timeout` is how long Apify lets the run take before killing it; `waitForFinish`
-      // is how long it will hold *this* connection open to answer us, and 60 s is its
-      // ceiling. A slower run is polled for afterwards.
-      const waitS = Math.max(1, Math.min(60, Math.floor(cfg.runTimeoutS)));
-      const run = await request(
+      const actor = actorFor(source, cfg);
+      const describe = `"${args.keyword}" in ${args.location}`;
+      const run = await runActor({
+        source,
         cfg,
-        `${actorPath}/runs?timeout=${cfg.runTimeoutS}&waitForFinish=${waitS}`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(buildActorInput(source, args, allowed, cfg)),
-        },
-        hooks.budget,
-        `run ${label}`,
-      );
-
-      let { runId, datasetId, status, statusMessage } = parseRun(run.body);
-      // Every answer costs a request, so the wait is capped at APIFY_RUN_TIMEOUT_S worth
-      // of them. Past that the Actor is still running on Apify's clock and a re-run of the
-      // source is cheaper than an idle worker.
-      let pollsLeft = Math.ceil((cfg.runTimeoutS * 1000) / cfg.pollIntervalMs);
-      while (runId && status && PENDING.has(status) && pollsLeft-- > 0) {
-        if (hooks.shouldStop()) {
-          stopped = true;
-          break;
-        }
-        await nap(cfg.pollIntervalMs);
-        const answered = await request(
-          cfg,
-          `${actorPath}/runs/${encodeURIComponent(runId)}`,
-          { method: "GET" },
-          hooks.budget,
-          `run ${label}`,
-        );
-        const next = parseRun(answered.body);
-        runId = next.runId ?? runId;
-        datasetId = next.datasetId ?? datasetId;
-        status = next.status ?? status;
-        statusMessage = next.statusMessage ?? statusMessage;
-      }
-      if (stopped) return { emitted, requestsUsed: hooks.budget.spent(), stopped };
-      // A run Apify ended on its timeout has still written (and billed) whatever it scraped
-      // so far, so those rows are read and kept; only an empty one is an error.
-      const timedOut = status === "TIMED-OUT" && !!datasetId;
-      const timeoutError = () =>
-        new Error(`${source} ${label}: run TIMED-OUT after ${cfg.runTimeoutS}s with no results (raise APIFY_RUN_TIMEOUT_S or lower max items)`);
-      if (status && status !== "SUCCEEDED" && !timedOut) {
-        const why =
-          status === "TIMED-OUT"
-            ? " (raise APIFY_RUN_TIMEOUT_S or lower max items)"
-            : PENDING.has(status)
-              ? ` — still running after ${cfg.runTimeoutS}s; re-run this source, or raise APIFY_RUN_TIMEOUT_S`
-              : "";
-        throw new Error(`${source} ${label}: run ${status}${why}`);
-      }
-      if (!datasetId) throw new Error(`${source} ${label}: the run returned no dataset`);
-
-      const items = await request(
-        cfg,
-        `${cfg.baseUrl}/datasets/${encodeURIComponent(datasetId)}/items?clean=true`,
-        { method: "GET" },
-        hooks.budget,
-        `dataset ${datasetId}`,
-      );
-
-      const results = parseDatasetItems(items.body);
-      // Billed for everything the Actor returned, even the rows it oversupplied past
-      // the cap or that turned out not to be businesses.
-      spend.charge(results.length);
-      if (timedOut) {
-        if (results.length === 0) throw timeoutError();
-        hooks.log(
-          `${source}: run hit APIFY_RUN_TIMEOUT_S (${cfg.runTimeoutS}s); keeping the ${results.length} result(s) it had collected`,
-        );
-      }
+        actor,
+        describe,
+        input: buildActorInput(source, args, allowed, cfg),
+        spend,
+        budget: hooks.budget,
+        log: hooks.log,
+        shouldStop: hooks.shouldStop,
+        fetch: options.fetch,
+        sleep: options.sleep,
+      });
+      const { results, statusMessage } = run;
+      if (run.stopped) return { emitted, requestsUsed: hooks.budget.spent(), stopped: true };
 
       // An Actor the directory stopped serving exits `SUCCEEDED` with an empty dataset and
       // explains itself in `statusMessage`. Passing that through is the difference between
       // a `blocked` source the dashboard offers to re-run and a `done` one that quietly
       // collected nothing. A search with nothing to find gets no message, so it stays `done`.
       if (results.length === 0 && statusMessage) {
-        throw new BlockedError(source, `${source} ${label}: ${statusMessage}`);
+        throw new BlockedError(source, `${source} ${actor.replace("/", "~")} ${describe}: ${statusMessage}`);
       }
 
       let dropped = 0;
